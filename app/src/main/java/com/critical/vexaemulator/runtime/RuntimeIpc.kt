@@ -11,6 +11,7 @@ object RuntimeIpc {
     const val MSG_SURFACE_CHANGED = 8
     const val MSG_SURFACE_DESTROYED = 9
     const val MSG_HEADLESS_RENDER_SURFACE = 10
+    const val MSG_WORKER_CONNECTION_STATE = 11
     const val MSG_WORKER_START_RUNTIME = 100
     const val MSG_WORKER_STOP_RUNTIME = 101
     const val MSG_WORKER_START_RESULT = 102
@@ -32,6 +33,10 @@ object RuntimeIpc {
     const val KEY_ARTIFACT_DIRECTORY = "artifactDirectory"
 
     const val KEY_CODE = "code"
+    const val KEY_WORKER_CONNECTION_STATE = "workerConnectionState"
+    const val WORKER_CONNECTING = 0
+    const val WORKER_CONNECTED = 1
+    const val WORKER_DISCONNECTED = 2
     const val KEY_LEVEL = "level"
     const val KEY_CATEGORY = "category"
     const val KEY_MESSAGE = "message"

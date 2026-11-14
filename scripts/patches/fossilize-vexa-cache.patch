@@ -1,0 +1,311 @@
+diff --git a/cli/device.cpp b/cli/device.cpp
+index 05e6e73..65272cf 100644
+--- a/cli/device.cpp
++++ b/cli/device.cpp
+@@ -570,6 +570,9 @@ bool VulkanDevice::init_device(const Options &opts)
+ 		return strcmp(ext, VK_EXT_PIPELINE_CREATION_FEEDBACK_EXTENSION_NAME) == 0;
+ 	}) != end(active_device_extensions);
+ 
++    // This Mali driver advertises feedback but crashes when attached to a
++    // pipeline create (verified by the isolated VEXA cache probe).
++    if (gpu_props.vendorID == 0x13b5 && gpu_props.driverVersion == 184553472) supports_pipeline_feedback = false;
+ 	supports_pipeline_cache_control = find_if(begin(active_device_extensions), end(active_device_extensions), [](const char *ext) {
+ 		return strcmp(ext, VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME) == 0;
+ 	}) != end(active_device_extensions);
+diff --git a/cli/fossilize_replay.cpp b/cli/fossilize_replay.cpp
+index 07c3ffd..0280b0a 100644
+--- a/cli/fossilize_replay.cpp
++++ b/cli/fossilize_replay.cpp
+@@ -1267,6 +1267,16 @@ struct ThreadedReplayer : StateCreatorInterface
+ 			return false;
+ 		}
+ 
++        // Older drivers accept the equivalent legacy 32-bit flags without
++        // maintenance5. Each resolved create-info is owned by this work item.
++        auto *legacy = const_cast<VkGraphicsPipelineCreateInfo *>(work_item.create_info.graphics_create_info);
++        if (legacy->pNext) {
++            auto *flags2 = static_cast<const VkPipelineCreateFlags2CreateInfoKHR *>(legacy->pNext);
++            if (flags2->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR && !(flags2->flags >> 32)) {
++                legacy->flags = VkPipelineCreateFlags(flags2->flags);
++                legacy->pNext = flags2->pNext;
++            }
++        }
+ 		if (!device->get_feature_filter().graphics_pipeline_is_supported(work_item.create_info.graphics_create_info))
+ 		{
+ 			LOGW("Graphics pipeline %016" PRIx64 " is not supported by current device, skipping.\n", work_item.hash);
+diff --git a/layer/device.cpp b/layer/device.cpp
+index e0463dc..0ccadbd 100644
+--- a/layer/device.cpp
++++ b/layer/device.cpp
+@@ -26,6 +26,11 @@
+ #include "utils.hpp"
+ #include <cinttypes>
+ #include <stdlib.h>
++#include <cstdio>
++#include <cstring>
++#include <vector>
++#include <chrono>
++#include <unistd.h>
+ 
+ namespace Fossilize
+ {
+@@ -87,6 +92,66 @@ void Device::init(VkPhysicalDevice gpu_, VkDevice device_, Instance *pInstance_,
+ 		pInstanceTable->GetPhysicalDeviceProperties(gpu, &props2.properties);
+ 	}
+ 
++	initDiskCache(props2.properties);
+ 	recorder = pInstance->getStateRecorderForDevice(&props2, pInstance->getApplicationInfo(), device_pnext);
+ }
+ }
++
++namespace Fossilize {
++void Device::initDiskCache(const VkPhysicalDeviceProperties &props) {
++    const char *dir = getenv("VEXA_SHADER_CACHE_DIR");
++    if (!dir || strncmp(dir, "/data/", 6)) return;
++    diskPath = std::string(dir) + "/driver.bin";
++    std::vector<unsigned char> bytes;
++    if (FILE *f = fopen(diskPath.c_str(), "rb")) {
++        fseek(f, 0, SEEK_END); long n = ftell(f); rewind(f);
++        if (n >= 32 && n <= 256 * 1024 * 1024) {
++            bytes.resize(n);
++            if (fread(bytes.data(), 1, n, f) != size_t(n)) bytes.clear();
++        }
++        fclose(f);
++    }
++    if (!bytes.empty()) {
++        uint32_t header[4]; memcpy(header, bytes.data(), 16);
++        if (header[0] != 32 || header[1] != 1 || header[2] != props.vendorID ||
++            header[3] != props.deviceID || memcmp(bytes.data()+16, props.pipelineCacheUUID, 16)) bytes.clear();
++    }
++    auto create = reinterpret_cast<PFN_vkCreatePipelineCache>(pTable->GetDeviceProcAddr(device, "vkCreatePipelineCache"));
++    VkPipelineCacheCreateInfo info = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
++    info.initialDataSize = bytes.size(); info.pInitialData = bytes.data();
++    if (create(device, &info, nullptr, &diskCache) != VK_SUCCESS) diskCache = VK_NULL_HANDLE;
++    fprintf(stderr, "[VEXA][SHADER] disk-cache loaded=%zu enabled=%d driver=%u\n", bytes.size(), diskCache != VK_NULL_HANDLE, props.driverVersion);
++    if (FILE *events = fopen((std::string(dir) + "/cache-events.log").c_str(), "a")) {
++        fprintf(events, "pid=%d loaded=%zu enabled=%d driver=%u\n", getpid(), bytes.size(), diskCache != VK_NULL_HANDLE, props.driverVersion);
++        fclose(events);
++    }
++
++}
++void Device::saveDiskCache(bool force) {
++    if (!diskCache) return;
++    uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++    if (!force && ++diskCalls != 1 && diskCalls % 128 && now - diskLastSave < 5000) return;
++    diskLastSave = now;
++    auto get = reinterpret_cast<PFN_vkGetPipelineCacheData>(pTable->GetDeviceProcAddr(device, "vkGetPipelineCacheData"));
++    size_t size = 0;
++    if (get(device, diskCache, &size, nullptr) != VK_SUCCESS || size > 256*1024*1024 || size < 32) return;
++    std::vector<unsigned char> bytes(size);
++    if (get(device, diskCache, &size, bytes.data()) != VK_SUCCESS) return;
++    auto temp = diskPath + ".tmp." + std::to_string(getpid());
++    if (FILE *f = fopen(temp.c_str(), "wb")) {
++        bool ok = fwrite(bytes.data(), 1, size, f) == size;
++        ok = fclose(f) == 0 && ok;
++        if (ok && rename(temp.c_str(), diskPath.c_str()) == 0)
++            fprintf(stderr, "[VEXA][SHADER] disk-cache saved=%zu\n", size);
++        else unlink(temp.c_str());
++    }
++}
++void Device::closeDiskCache() {
++    std::lock_guard<std::mutex> lock(diskMutex);
++    saveDiskCache(true);
++    if (diskCache) {
++        auto destroy = reinterpret_cast<PFN_vkDestroyPipelineCache>(pTable->GetDeviceProcAddr(device, "vkDestroyPipelineCache"));
++        destroy(device, diskCache, nullptr); diskCache = VK_NULL_HANDLE;
++    }
++}
++}
+diff --git a/layer/device.hpp b/layer/device.hpp
+index 2998a55..611ce6e 100644
+--- a/layer/device.hpp
++++ b/layer/device.hpp
+@@ -24,6 +24,8 @@
+ 
+ #include "dispatch_helper.hpp"
+ #include <atomic>
++#include <mutex>
++#include <string>
+ 
+ namespace Fossilize
+ {
+@@ -33,6 +35,15 @@ class Device
+ {
+ public:
+ 	Device();
++    void initDiskCache(const VkPhysicalDeviceProperties &props);
++    void saveDiskCache(bool force);
++    void closeDiskCache();
++    std::mutex diskMutex;
++    VkPipelineCache diskCache = VK_NULL_HANDLE;
++    std::string diskPath;
++    unsigned diskCalls = 0;
++    uint64_t diskLastSave = 0;
++
+ 
+ 	void init(VkPhysicalDevice gpu, VkDevice device,
+ 	          Instance *pInstance,
+diff --git a/layer/dispatch.cpp b/layer/dispatch.cpp
+index 1ebe8ca..ef740b9 100644
+--- a/layer/dispatch.cpp
++++ b/layer/dispatch.cpp
+@@ -27,6 +27,11 @@
+ #include "fossilize_errors.hpp"
+ #include <mutex>
+ #include <memory>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <time.h>
++#include <unistd.h>
+ 
+ // VALVE: do exports without .def file, see vk_layer.h for definition on non-Windows platforms
+ #ifdef _MSC_VER
+@@ -876,18 +881,69 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateGraphicsPipelinesParanoid(Device *la
+ 	return final_res;
+ }
+ 
++// Opt-in diagnostics only: clocks and output are absent in normal launches.
++static bool vexaShaderProfileEnabled()
++{
++    static const bool enabled = [] { const char *s = getenv("VEXA_SHADER_PROFILE"); return s && strcmp(s, "1") == 0; }();
++    return enabled;
++}
++static uint64_t vexaShaderNow()
++{
++    timespec t{};
++    clock_gettime(CLOCK_BOOTTIME, &t);
++    return uint64_t(t.tv_sec) * 1000000000ull + t.tv_nsec;
++}
++
+ static VKAPI_ATTR VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice device, VkPipelineCache pipelineCache,
+                                                               uint32_t createInfoCount,
+                                                               const VkGraphicsPipelineCreateInfo *pCreateInfos,
+                                                               const VkAllocationCallbacks *pAllocator,
+                                                               VkPipeline *pPipelines)
+ {
+-	auto *layer = get_device_layer(device);
++    const bool profile = vexaShaderProfileEnabled();
++    const uint64_t begin = profile ? vexaShaderNow() : 0;
++    uint64_t locked = begin;
++    auto *layer = get_device_layer(device);
++    std::unique_lock<std::mutex> cacheLock(layer->diskMutex, std::defer_lock);
++    bool cached = layer->diskCache != VK_NULL_HANDLE;
++    if (cached) {
++        cacheLock.lock();
++        if (profile) locked = vexaShaderNow();
++        if (!pipelineCache) pipelineCache = layer->diskCache;
++        else {
++            auto merge = reinterpret_cast<PFN_vkMergePipelineCaches>(layer->getTable()->GetDeviceProcAddr(device, "vkMergePipelineCaches"));
++            merge(device, pipelineCache, 1, &layer->diskCache);
++        }
++    }
++    const uint64_t beforeCreate = profile ? vexaShaderNow() : 0;
++    VkResult result;
+ 
+ 	if (layer->getInstance()->capturesParanoid())
+-		return CreateGraphicsPipelinesParanoid(layer, device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
++		result = CreateGraphicsPipelinesParanoid(layer, device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
+ 	else
+-		return CreateGraphicsPipelinesNormal(layer, device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
++		result = CreateGraphicsPipelinesNormal(layer, device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
++    const uint64_t afterCreate = profile ? vexaShaderNow() : 0;
++    uint64_t beforeSave = afterCreate;
++    if (cached) {
++        if (pipelineCache != layer->diskCache) {
++            auto merge = reinterpret_cast<PFN_vkMergePipelineCaches>(layer->getTable()->GetDeviceProcAddr(device, "vkMergePipelineCaches"));
++            merge(device, layer->diskCache, 1, &pipelineCache);
++        }
++        if (profile) beforeSave = vexaShaderNow();
++        layer->saveDiskCache(false);
++    }
++    if (profile) {
++        const uint64_t end = vexaShaderNow();
++        if (cacheLock.owns_lock()) cacheLock.unlock();
++        fprintf(stderr, "[VEXA][SHADER-PERF] kind=graphics pid=%d start_ns=%llu count=%u lock_us=%llu merge_us=%llu create_us=%llu save_us=%llu total_us=%llu result=%d\n",
++            getpid(), (unsigned long long)begin, createInfoCount,
++            (unsigned long long)((locked - begin) / 1000),
++            (unsigned long long)(((beforeCreate - locked) + (beforeSave - afterCreate)) / 1000),
++            (unsigned long long)((afterCreate - beforeCreate) / 1000),
++            (unsigned long long)((end - beforeSave) / 1000),
++            (unsigned long long)((end - begin) / 1000), int(result));
++    }
++    return result;
+ }
+ 
+ static VKAPI_ATTR VkResult VKAPI_CALL CreateComputePipelinesNormal(Device *layer,
+@@ -1020,12 +1076,50 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, Vk
+                                                              const VkAllocationCallbacks *pAllocator,
+                                                              VkPipeline *pPipelines)
+ {
+-	auto *layer = get_device_layer(device);
++    const bool profile = vexaShaderProfileEnabled();
++    const uint64_t begin = profile ? vexaShaderNow() : 0;
++    uint64_t locked = begin;
++    auto *layer = get_device_layer(device);
++    std::unique_lock<std::mutex> cacheLock(layer->diskMutex, std::defer_lock);
++    bool cached = layer->diskCache != VK_NULL_HANDLE;
++    if (cached) {
++        cacheLock.lock();
++        if (profile) locked = vexaShaderNow();
++        if (!pipelineCache) pipelineCache = layer->diskCache;
++        else {
++            auto merge = reinterpret_cast<PFN_vkMergePipelineCaches>(layer->getTable()->GetDeviceProcAddr(device, "vkMergePipelineCaches"));
++            merge(device, pipelineCache, 1, &layer->diskCache);
++        }
++    }
++    const uint64_t beforeCreate = profile ? vexaShaderNow() : 0;
++    VkResult result;
+ 
+ 	if (layer->getInstance()->capturesParanoid())
+-		return CreateComputePipelinesParanoid(layer, device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
++		result = CreateComputePipelinesParanoid(layer, device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
+ 	else
+-		return CreateComputePipelinesNormal(layer, device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
++		result = CreateComputePipelinesNormal(layer, device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
++    const uint64_t afterCreate = profile ? vexaShaderNow() : 0;
++    uint64_t beforeSave = afterCreate;
++    if (cached) {
++        if (pipelineCache != layer->diskCache) {
++            auto merge = reinterpret_cast<PFN_vkMergePipelineCaches>(layer->getTable()->GetDeviceProcAddr(device, "vkMergePipelineCaches"));
++            merge(device, layer->diskCache, 1, &pipelineCache);
++        }
++        if (profile) beforeSave = vexaShaderNow();
++        layer->saveDiskCache(false);
++    }
++    if (profile) {
++        const uint64_t end = vexaShaderNow();
++        if (cacheLock.owns_lock()) cacheLock.unlock();
++        fprintf(stderr, "[VEXA][SHADER-PERF] kind=compute pid=%d start_ns=%llu count=%u lock_us=%llu merge_us=%llu create_us=%llu save_us=%llu total_us=%llu result=%d\n",
++            getpid(), (unsigned long long)begin, createInfoCount,
++            (unsigned long long)((locked - begin) / 1000),
++            (unsigned long long)(((beforeCreate - locked) + (beforeSave - afterCreate)) / 1000),
++            (unsigned long long)((afterCreate - beforeCreate) / 1000),
++            (unsigned long long)((end - beforeSave) / 1000),
++            (unsigned long long)((end - begin) / 1000), int(result));
++    }
++    return result;
+ }
+ 
+ static VKAPI_ATTR VkResult VKAPI_CALL CreateRayTracingPipelinesNormal(Device *layer,
+@@ -1278,6 +1372,7 @@ static VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocat
+ 	void *key = getDispatchKey(device);
+ 	auto *layer = getLayerData(key, deviceData);
+ 
++	layer->closeDiskCache();
+ 	layer->getTable()->DestroyDevice(device, pAllocator);
+ 	destroyLayerData(key, deviceData);
+ }
+diff --git a/layer/instance.cpp b/layer/instance.cpp
+index f74d0a3..995c777 100644
+--- a/layer/instance.cpp
++++ b/layer/instance.cpp
+@@ -366,6 +366,8 @@ StateRecorder *Instance::getStateRecorderForDevice(const VkPhysicalDevicePropert
+ 	const char *extraPaths = nullptr;
+ #ifdef ANDROID
+ 	serializationPath = "/sdcard/fossilize";
++	if (const char *appPath = getenv(FOSSILIZE_DUMP_PATH_ENV)) serializationPath = appPath;
++	extraPaths = getenv(FOSSILIZE_DUMP_PATH_READ_ONLY_ENV);
+ 	auto logPath = getSystemProperty("debug.fossilize.dump_path");
+ 	if (!logPath.empty())
+ 	{

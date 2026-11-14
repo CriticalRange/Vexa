@@ -13,6 +13,9 @@ data class GuestProgram(
     val steamAppId: String? = null,
     val iconFile: String? = null,
     val userAdded: Boolean = false,
+    val workingDirectory: String = "",
+    /** "windows" or "linux" when the install recorded it. Null for catalog programs. */
+    val system: String? = null,
 )
 
 object GuestCatalog {

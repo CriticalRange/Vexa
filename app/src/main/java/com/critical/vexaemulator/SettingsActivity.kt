@@ -39,7 +39,6 @@ import com.critical.vexaemulator.ui.SettingRow
 import com.critical.vexaemulator.ui.SwitchRow
 import com.critical.vexaemulator.ui.ThemeRevealHost
 import com.critical.vexaemulator.ui.ThemeSegmented
-import com.critical.vexaemulator.ui.TinyPill
 import com.critical.vexaemulator.ui.VexaGlyph
 import com.critical.vexaemulator.ui.VexaPrefs
 import com.critical.vexaemulator.ui.theme.MonospaceTypography
@@ -173,6 +172,15 @@ private fun SettingsScreen(
                 )
                 Hairline()
                 SwitchRow(
+                    label = "Detailed performance overlay",
+                    description = "FPS, frame times and rendering statistics in DXVK games · applies on next launch",
+                    checked = VexaPrefs.detailedDxvkHud,
+                    icon = VexaGlyph.Activity,
+                    iconTint = SettingsIcon,
+                    onCheckedChange = VexaPrefs::updateDetailedDxvkHud,
+                )
+                Hairline()
+                SwitchRow(
                     label = "Uncapped FPS",
                     description = "Disable vsync pacing in OpenGL guests",
                     checked = VexaPrefs.uncappedFps,
@@ -181,22 +189,6 @@ private fun SettingsScreen(
                     onCheckedChange = VexaPrefs::updateUncappedFps,
                 )
             }
-        }
-        Spacer(Modifier.height(22.dp))
-        SectionLabel(
-            text = "Experimental",
-            trailing = { TinyPill(text = "unstable", color = c.warning, dot = true) },
-        )
-        Spacer(Modifier.height(12.dp))
-        SectionCard(modifier = Modifier.fillMaxWidth()) {
-            SwitchRow(
-                label = "Separate game window",
-                description = "Launch the runtime in its own window — not implemented yet",
-                checked = VexaPrefs.separateWindow,
-                icon = VexaGlyph.Monitor,
-                iconTint = SettingsIcon,
-                onCheckedChange = VexaPrefs::updateSeparateWindow,
-            )
         }
         Spacer(Modifier.height(22.dp))
         Text(

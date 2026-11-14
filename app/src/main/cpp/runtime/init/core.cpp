@@ -27,7 +27,8 @@ namespace Vexa::Runtime::Init {
         state.signalDelegator = FEX::HLE::CreateSignalDelegator(
                 state.ctx.get(),
                 programName,
-                hostFeatures.SupportsAVX //FEX checks for this
+                hostFeatures.SupportsAVX,
+                hostFeatures.SupportsSVE256
         );
         if (!state.signalDelegator) {
             return {Vexa::Common::Code::CreateSignalDelegatorFailed, Vexa::Common::Phase::Init,

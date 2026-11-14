@@ -1,0 +1,23 @@
+/* rc4 is listed first so those names are not also caught by snd_*.
+   Each symbol keeps a single version, which is the one dlsym uses. */
+ALSA_0.9.0rc4 {
+  global:
+    snd_pcm_hw_params_get_buffer_size;
+    snd_pcm_hw_params_get_channels_max;
+    snd_pcm_hw_params_get_channels_min;
+    snd_pcm_hw_params_get_period_size;
+    snd_pcm_hw_params_get_rate_max;
+    snd_pcm_hw_params_get_rate_min;
+    snd_pcm_hw_params_set_buffer_size_near;
+    snd_pcm_hw_params_set_period_time_near;
+    snd_pcm_hw_params_set_period_size_near;
+    snd_pcm_hw_params_set_periods_near;
+    snd_pcm_hw_params_set_rate_near;
+};
+
+ALSA_0.9 {
+  global:
+    snd_*;
+  local:
+    *;
+};

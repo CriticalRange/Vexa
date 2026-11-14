@@ -3,6 +3,7 @@
 //
 
 #include <FEXCore/Utils/LogManager.h>
+#include <atomic>
 #include <fcntl.h>
 #include <unistd.h>
 #include <mutex>
@@ -11,6 +12,7 @@
 #include "logging.h"
 
 namespace {
+    std::atomic<bool> g_silentLog{false};
     int g_fex_log_fd = -1;
     std::mutex g_fex_log_mu;
 
@@ -39,6 +41,7 @@ namespace {
     }
 
     static void FexMsgHandler(LogMan::DebugLevels level, const char *message) {
+        if (g_silentLog.load(std::memory_order_relaxed)) return;
         const char *vexaLevel = "INFO";
         switch (level) {
             case LogMan::ASSERT:
@@ -78,7 +81,12 @@ namespace Vexa::Runtime::Init {
         CloseFexLogFile();
     }
 
+    void SetSilentLog(bool silent) {
+        g_silentLog.store(silent, std::memory_order_relaxed);
+    }
+
     void InstallLogHandlers() {
+        SetSilentLog(false);
         LogMan::Msg::InstallHandler(FexMsgHandler);
         LogMan::Throw::InstallHandler(FexAssertHandler);
     }

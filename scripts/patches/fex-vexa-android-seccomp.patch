@@ -1,7 +1,8 @@
 diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp
+index b9bebed..550bfa7 100644
 --- a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp
 +++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp
-@@ -266,8 +266,15 @@ void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
+@@ -264,8 +264,15 @@ void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
    REGISTER_SYSCALL_IMPL(sched_yield, SyscallPassthrough0<SYSCALL_DEF(sched_yield)>);
    REGISTER_SYSCALL_IMPL(msync, SyscallPassthrough3<SYSCALL_DEF(msync)>);
    REGISTER_SYSCALL_IMPL(mincore, SyscallPassthrough3<SYSCALL_DEF(mincore)>);
@@ -17,7 +18,7 @@ diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp 
    REGISTER_SYSCALL_IMPL(getpid, SyscallPassthrough0<SYSCALL_DEF(getpid)>);
    REGISTER_SYSCALL_IMPL(socket, SyscallPassthrough3<SYSCALL_DEF(socket)>);
    REGISTER_SYSCALL_IMPL(connect, [](FEXCore::Core::CpuStateFrame*, int FD, const sockaddr* Address, socklen_t Length) -> uint64_t {
-@@ -283,11 +290,19 @@ void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
+@@ -281,11 +288,19 @@ void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
    REGISTER_SYSCALL_IMPL(getpeername, SyscallPassthrough3<SYSCALL_DEF(getpeername)>);
    REGISTER_SYSCALL_IMPL(socketpair, SyscallPassthrough4<SYSCALL_DEF(socketpair)>);
    REGISTER_SYSCALL_IMPL(kill, SyscallPassthrough2<SYSCALL_DEF(kill)>);
@@ -37,7 +38,7 @@ diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp 
    REGISTER_SYSCALL_IMPL(flock, SyscallPassthrough2<SYSCALL_DEF(flock)>);
    REGISTER_SYSCALL_IMPL(fsync, SyscallPassthrough1<SYSCALL_DEF(fsync)>);
    REGISTER_SYSCALL_IMPL(fdatasync, SyscallPassthrough1<SYSCALL_DEF(fdatasync)>);
-@@ -542,13 +557,24 @@ namespace x64 {
+@@ -539,13 +554,24 @@ namespace x64 {
      REGISTER_SYSCALL_IMPL_X64(getitimer, SyscallPassthrough2<SYSCALL_DEF(getitimer)>);
      REGISTER_SYSCALL_IMPL_X64(setitimer, SyscallPassthrough3<SYSCALL_DEF(setitimer)>);
      REGISTER_SYSCALL_IMPL_X64(sendfile, SyscallPassthrough4<SYSCALL_DEF(sendfile)>);
@@ -59,10 +60,10 @@ diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp 
 +#else
      REGISTER_SYSCALL_IMPL_X64(semop, SyscallPassthrough3<SYSCALL_DEF(semop)>);
 +#endif
-     REGISTER_SYSCALL_IMPL_X64(gettimeofday, SyscallPassthrough2<SYSCALL_DEF(gettimeofday)>);
      REGISTER_SYSCALL_IMPL_X64(getrlimit, SyscallPassthrough2<SYSCALL_DEF(getrlimit)>);
      REGISTER_SYSCALL_IMPL_X64(getrusage, SyscallPassthrough2<SYSCALL_DEF(getrusage)>);
-@@ -565,7 +591,11 @@ namespace x64 {
+     REGISTER_SYSCALL_IMPL_X64(sysinfo, SyscallPassthrough1<SYSCALL_DEF(sysinfo)>);
+@@ -561,7 +587,11 @@ namespace x64 {
      REGISTER_SYSCALL_IMPL_X64(readahead, SyscallPassthrough3<SYSCALL_DEF(readahead)>);
      REGISTER_SYSCALL_IMPL_X64(futex, SyscallPassthrough6<SYSCALL_DEF(futex)>);
      REGISTER_SYSCALL_IMPL_X64(io_getevents, SyscallPassthrough5<SYSCALL_DEF(io_getevents)>);
@@ -74,7 +75,7 @@ diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp 
      REGISTER_SYSCALL_IMPL_X64(timer_create, SyscallPassthrough3<SYSCALL_DEF(timer_create)>);
      REGISTER_SYSCALL_IMPL_X64(timer_settime, SyscallPassthrough4<SYSCALL_DEF(timer_settime)>);
      REGISTER_SYSCALL_IMPL_X64(timer_gettime, SyscallPassthrough2<SYSCALL_DEF(timer_gettime)>);
-@@ -691,7 +721,11 @@ namespace x32 {
+@@ -686,7 +716,11 @@ namespace x32 {
      REGISTER_SYSCALL_IMPL_X32(io_pgetevents_time64, SyscallPassthrough6<SYSCALL_DEF(io_pgetevents)>);
      REGISTER_SYSCALL_IMPL_X32(mq_timedsend_time64, SyscallPassthrough5<SYSCALL_DEF(mq_timedsend)>);
      REGISTER_SYSCALL_IMPL_X32(mq_timedreceive_time64, SyscallPassthrough5<SYSCALL_DEF(mq_timedreceive)>);
@@ -87,21 +88,22 @@ diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp 
      REGISTER_SYSCALL_IMPL_X32(sched_rr_get_interval_time64, SyscallPassthrough2<SYSCALL_DEF(sched_rr_get_interval)>);
    }
 diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp
+index ede4dc4..b4131e8 100644
 --- a/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp
 +++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp
-@@ -471,6 +486,9 @@ uint64_t SyscallHandler::GuestMprotect(FEXCore::Core::InternalThreadState* Threa
+@@ -598,6 +598,9 @@ uint64_t SyscallHandler::GuestMprotect(FEXCore::Core::InternalThreadState* Threa
  }
  
  uint64_t SyscallHandler::GuestShmat(bool Is64Bit, FEXCore::Core::InternalThreadState* Thread, int shmid, const void* shmaddr, int shmflg) {
 +#if defined(__ANDROID__)
 +  return -ENOSYS;
 +#else
-   uint64_t Result {};
-   uint64_t Length {};
+   uint64_t Result;
+   uint64_t Length;
+   bool PendingResourceDeletion;
+@@ -630,9 +633,13 @@ uint64_t SyscallHandler::GuestShmat(bool Is64Bit, FEXCore::Core::InternalThreadS
  
-@@ -501,9 +519,13 @@ uint64_t SyscallHandler::GuestShmat(bool Is64Bit, FEXCore::Core::InternalThreadS
- 
-   InvalidateCodeRangeIfNecessary(Thread, Result, Length);
+   InvalidateCodeRangeIfNecessary(Thread, Result, Length, PendingResourceDeletion);
    return Result;
 +#endif
  }
@@ -110,18 +112,19 @@ diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp b
 +#if defined(__ANDROID__)
 +  return -ENOSYS;
 +#else
-   uint64_t Result {};
-   uint64_t Length {};
-   {
-@@ -525,6 +547,7 @@ uint64_t SyscallHandler::GuestShmdt(bool Is64Bit, FEXCore::Core::InternalThreadS
+   uint64_t Result;
+   uint64_t Length;
+   bool PendingResourceDeletion;
+@@ -656,6 +663,7 @@ uint64_t SyscallHandler::GuestShmdt(bool Is64Bit, FEXCore::Core::InternalThreadS
  
-   InvalidateCodeRangeIfNecessary(Thread, reinterpret_cast<uintptr_t>(shmaddr), Length);
+   InvalidateCodeRangeIfNecessary(Thread, reinterpret_cast<uintptr_t>(shmaddr), Length, PendingResourceDeletion);
    return Result;
 +#endif
  }
  
- // MMan Tracking
+ /**
 diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Semaphore.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Semaphore.cpp
+index 0d8f8b0..c8e670a 100644
 --- a/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Semaphore.cpp
 +++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Semaphore.cpp
 @@ -87,6 +87,10 @@ union semun {
@@ -135,7 +138,7 @@ diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Semaphore.cpp b/Sourc
    uint64_t Result {};
  
    const int Version = call >> 16;
-@@ -381,11 +385,15 @@ uint64_t _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first
+@@ -380,11 +384,15 @@ uint64_t _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first
    default: return -ENOSYS;
    }
    SYSCALL_ERRNO();
@@ -151,7 +154,7 @@ diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Semaphore.cpp b/Sourc
      uint64_t Result {};
      bool IPC64 = cmd & 0x100;
  
-@@ -456,6 +464,7 @@ void RegisterSemaphore(FEX::HLE::SyscallHandler* Handler) {
+@@ -455,6 +463,7 @@ void RegisterSemaphore(FEX::HLE::SyscallHandler* Handler) {
      default: LOGMAN_MSG_A_FMT("Unhandled semctl cmd: {}", cmd); return -EINVAL;
      }
      SYSCALL_ERRNO();
@@ -160,6 +163,7 @@ diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/x32/Semaphore.cpp b/Sourc
  }
  } // namespace FEX::HLE::x32
 diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/x64/Semaphore.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/x64/Semaphore.cpp
+index b0daaee..bbe2f5c 100644
 --- a/Source/Tools/LinuxEmulation/LinuxSyscalls/x64/Semaphore.cpp
 +++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/x64/Semaphore.cpp
 @@ -24,6 +24,9 @@ ARG_TO_STR(FEX::HLE::x64::semun, "%lx")

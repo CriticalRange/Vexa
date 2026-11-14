@@ -98,6 +98,7 @@ PROGRAMS = (
     "vkgears.x86_64-linux-gnu",
 )
 THUNKS = (
+    "libVDSO-guest.so",
     "libGL-host.so",
     "libEGL-host.so",
     "libGLESv2-host.so",
@@ -237,7 +238,8 @@ def main():
         print(f"program {name}", flush=True)
 
     found_thunks = {}
-    for dirpath, _, files in os.walk(FEX_BUILD):
+    for dirpath, dirs, files in os.walk(FEX_BUILD):
+        dirs[:] = [d for d in dirs if d not in ("Guest_32", "HostLibs_32")]
         for name in files:
             if name in THUNKS and name not in found_thunks and is_elf(os.path.join(dirpath, name)):
                 found_thunks[name] = os.path.join(dirpath, name)

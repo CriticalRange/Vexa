@@ -39,6 +39,7 @@ TARGETS=(
   "libvexa_glmap.c:libvexa_glmap.so"
   "libvexa_memcpy214.c:libvexa_memcpy214.so"
   "libvexa_evdev.c:libvexa_evdev.so"
+  "libvexa_glxonce.c:libvexa_glxonce.so"
 )
 
 want=("$@")
@@ -72,9 +73,18 @@ for t in "${TARGETS[@]}"; do
   if [ "$so" = "libvexa_evdev.so" ]; then
     extra+=(-ldl -lpthread)
   fi
+  if [ "$so" = "libvexa_glxonce.so" ]; then
+    extra+=(-ldl -Wl,--version-script,"$SRC/libvexa_glxonce.map")
+  fi
   "$CLANG" --target="$GUEST_ARCH-linux-gnu" --sysroot="$SYSROOT" -O1 -fPIC -shared \
            -fno-stack-protector -Wl,-soname,"$so" -I"$SRC" \
            "${extra[@]}" \
            -o "$out" "${srcs[@]}"
   printf 'built %-22s %8d bytes\n' "$so" "$(stat -c %s "$out")"
+  if [ "$so" = "libvexa_glxonce.so" ]; then
+    case "$GUEST_ARCH" in x86_64) compat_arch=x86_64 ;; i686) compat_arch=i386 ;; esac
+    compat_dir="$ROOT/app/src/main/assets/compat/glxonce/$compat_arch"
+    mkdir -p "$compat_dir"
+    cp "$out" "$compat_dir/$so"
+  fi
 done

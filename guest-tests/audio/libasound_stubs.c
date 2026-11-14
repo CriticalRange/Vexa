@@ -14,7 +14,7 @@ int snd_card_get_index(void){return 0;}
 int snd_card_get_longname(void){return 0;}
 int snd_card_get_name(void){return 0;}
 int snd_card_load(void){return 0;}
-int snd_card_next(void){return 0;}
+
 int snd_config_add(void){return 0;}
 int snd_config_add_after(void){return 0;}
 int snd_config_add_before(void){return 0;}
@@ -256,7 +256,7 @@ int snd_ctl_open(void){return 0;}
 int snd_ctl_open_fallback(void){return 0;}
 int snd_ctl_open_lconf(void){return 0;}
 int snd_ctl_pcm_info(void){return 0;}
-int snd_ctl_pcm_next_device(void){return 0;}
+
 int snd_ctl_pcm_prefer_subdevice(void){return 0;}
 int snd_ctl_poll_descriptors(void){return 0;}
 int snd_ctl_poll_descriptors_count(void){return 0;}
@@ -549,11 +549,10 @@ int snd_pcm_format_mask_malloc(void){return 0;}
 int snd_pcm_format_mask_none(void){return 0;}
 int snd_pcm_format_mask_reset(void){return 0;}
 int snd_pcm_format_mask_set(void){return 0;}
-int snd_pcm_format_mask_sizeof(void){return 0;}
-int snd_pcm_format_mask_test(void){return 0;}
+
 int snd_pcm_format_name(void){return 0;}
 int snd_pcm_format_physical_width(void){return 0;}
-int snd_pcm_format_set_silence(void){return 0;}
+
 int snd_pcm_format_signed(void){return 0;}
 int snd_pcm_format_silence(void){return 0;}
 int snd_pcm_format_silence_16(void){return 0;}
@@ -586,21 +585,20 @@ int snd_pcm_hw_params_current(void){return 0;}
 int snd_pcm_hw_params_dump(void){return 0;}
 int snd_pcm_hw_params_get_access(void){return 0;}
 int snd_pcm_hw_params_get_access_mask(void){return 0;}
-int snd_pcm_hw_params_get_buffer_size(void){return 0;}
+
 int snd_pcm_hw_params_get_buffer_size_max(void){return 0;}
 int snd_pcm_hw_params_get_buffer_size_min(void){return 0;}
 int snd_pcm_hw_params_get_buffer_time(void){return 0;}
 int snd_pcm_hw_params_get_buffer_time_max(void){return 0;}
 int snd_pcm_hw_params_get_buffer_time_min(void){return 0;}
 int snd_pcm_hw_params_get_channels(void){return 0;}
-int snd_pcm_hw_params_get_channels_max(void){return 0;}
-int snd_pcm_hw_params_get_channels_min(void){return 0;}
+
 int snd_pcm_hw_params_get_export_buffer(void){return 0;}
 int snd_pcm_hw_params_get_fifo_size(void){return 0;}
 int snd_pcm_hw_params_get_format(void){return 0;}
-int snd_pcm_hw_params_get_format_mask(void){return 0;}
+
 int snd_pcm_hw_params_get_min_align(void){return 0;}
-int snd_pcm_hw_params_get_period_size(void){return 0;}
+
 int snd_pcm_hw_params_get_period_size_max(void){return 0;}
 int snd_pcm_hw_params_get_period_size_min(void){return 0;}
 int snd_pcm_hw_params_get_period_time(void){return 0;}
@@ -611,8 +609,7 @@ int snd_pcm_hw_params_get_periods(void){return 0;}
 int snd_pcm_hw_params_get_periods_max(void){return 0;}
 int snd_pcm_hw_params_get_periods_min(void){return 0;}
 int snd_pcm_hw_params_get_rate(void){return 0;}
-int snd_pcm_hw_params_get_rate_max(void){return 0;}
-int snd_pcm_hw_params_get_rate_min(void){return 0;}
+
 int snd_pcm_hw_params_get_rate_numden(void){return 0;}
 int snd_pcm_hw_params_get_rate_resample(void){return 0;}
 int snd_pcm_hw_params_get_sbits(void){return 0;}
@@ -666,7 +663,7 @@ int snd_pcm_hw_params_set_period_time_last(void){return 0;}
 int snd_pcm_hw_params_set_period_time_max(void){return 0;}
 int snd_pcm_hw_params_set_period_time_min(void){return 0;}
 int snd_pcm_hw_params_set_period_time_minmax(void){return 0;}
-int snd_pcm_hw_params_set_period_time_near(void){return 0;}
+
 int snd_pcm_hw_params_set_period_wakeup(void){return 0;}
 int snd_pcm_hw_params_set_periods(void){return 0;}
 int snd_pcm_hw_params_set_periods_first(void){return 0;}
@@ -724,7 +721,7 @@ int snd_pcm_info_malloc(void){return 0;}
 int snd_pcm_info_set_device(void){return 0;}
 int snd_pcm_info_set_stream(void){return 0;}
 int snd_pcm_info_set_subdevice(void){return 0;}
-int snd_pcm_info_sizeof(void){return 0;}
+int snd_pcm_info_sizeof(void){return 256;}
 int snd_pcm_link(void){return 0;}
 int snd_pcm_meter_add_scope(void){return 0;}
 int snd_pcm_meter_get_boundary(void){return 0;}
@@ -747,11 +744,9 @@ int snd_pcm_poll_descriptors_count(void){return 0;}
 int snd_pcm_poll_descriptors_revents(void){return 0;}
 int snd_pcm_query_chmaps(void){return 0;}
 int snd_pcm_query_chmaps_from_hw(void){return 0;}
-int snd_pcm_readi(void){return 0;}
 int snd_pcm_readn(void){return 0;}
-int snd_pcm_reset(void){return 0;}
 int snd_pcm_resume(void){return 0;}
-int snd_pcm_rewind(void){return 0;}
+
 int snd_pcm_rewindable(void){return 0;}
 int snd_pcm_samples_to_bytes(void){return 0;}
 int snd_pcm_scope_get_callback_private(void){return 0;}
@@ -816,7 +811,7 @@ int snd_pcm_sw_params_set_silence_size(void){return 0;}
 int snd_pcm_sw_params_set_silence_threshold(void){return 0;}
 int snd_pcm_sw_params_set_sleep_min(void){return 0;}
 int snd_pcm_sw_params_set_start_mode(void){return 0;}
-int snd_pcm_sw_params_set_stop_threshold(void){return 0;}
+
 int snd_pcm_sw_params_set_tstamp_mode(void){return 0;}
 int snd_pcm_sw_params_set_xfer_align(void){return 0;}
 int snd_pcm_sw_params_set_xrun_mode(void){return 0;}

@@ -90,6 +90,9 @@ class RunManifest private constructor(
         val payloads = JSONObject()
         build?.optJSONObject("runtime")?.optJSONObject("payloads")?.let { tracked ->
             for (relative in tracked.keys()) {
+                // The tracked rootfs shims (libX11, libasound, libudev, evdev) target the
+                // graphics-test rootfs. A real-X11 session runs the Debian Proton rootfs.
+                if (relative.startsWith("rootfs/") && request.launchEnv.contains("VEXA_REAL_X11=1")) continue
                 val file = installedPath(relative) ?: continue
                 val want = tracked.getString(relative)
                 val have = runCatching { sha256(file) }.getOrNull()

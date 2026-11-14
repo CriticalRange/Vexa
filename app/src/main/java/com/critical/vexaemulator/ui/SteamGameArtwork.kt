@@ -45,7 +45,11 @@ fun rememberSteamImage(urls: List<String>): Bitmap? {
 }
 
 @Composable
-fun SteamGameHero(program: GuestProgram, details: SteamGameDetails?) {
+fun SteamGameHero(
+    program: GuestProgram,
+    details: SteamGameDetails?,
+    platform: String? = null,
+) {
     val c = VexaTheme.colors
     val hero = rememberSteamImage(details?.let { listOf(it.hero, it.background, it.header) }.orEmpty())
     val title = details?.name ?: program.title
@@ -65,6 +69,10 @@ fun SteamGameHero(program: GuestProgram, details: SteamGameDetails?) {
         }
     }
     Spacer(Modifier.height(16.dp))
+    platform?.let {
+        Text(it, style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
+        Spacer(Modifier.height(8.dp))
+    }
     Text(details?.description?.takeIf { it.isNotBlank() } ?: program.summary,
         style = MaterialTheme.typography.bodyLarge, color = c.textSecondary)
     if (details != null) {

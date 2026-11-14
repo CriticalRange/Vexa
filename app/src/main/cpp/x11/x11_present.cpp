@@ -9,6 +9,7 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <deque>
@@ -38,6 +39,7 @@ void Put64(Bytes &b, size_t at, uint64_t v) { Put32(b, at, uint32_t(v)); Put32(b
 Bytes Request(uint8_t opcode, uint8_t minor, size_t bytes) {
     Bytes b(bytes); b[0] = opcode; b[1] = minor; Put16(b, 2, uint16_t(bytes / 4)); return b;
 }
+
 int Milliseconds(Deadline deadline) {
     const auto left = deadline - Clock::now();
     if (left <= Clock::duration::zero()) return 0;
@@ -260,6 +262,21 @@ struct PresentConnection::Impl {
 
 PresentConnection::PresentConnection() : impl_(std::make_unique<Impl>()) {}
 PresentConnection::~PresentConnection() = default;
+
+bool PresentConnection::GetWindowSize(uint32_t window, uint32_t &width, uint32_t &height, std::string &error) {
+    auto &i = *impl_; std::lock_guard<std::mutex> lock(i.mutex); error.clear();
+    width = height = 0;
+    if (!i.Ready(error)) return false;
+    auto b = Request(14, 0, 8); Put32(b, 4, window);
+    uint16_t seq; Bytes reply;
+    const auto deadline = Clock::now() + IoLimit;
+    if (!i.Send(b, "GetGeometry", deadline, seq, error) || !i.Reply(seq, reply, deadline, error)) return false;
+    if (reply.size() != 32 || (reply[1] != 24 && reply[1] != 32))
+        return i.Fail(error, "X11 target depth must be 24 or 32");
+    width = Get16(reply.data() + 16); height = Get16(reply.data() + 18);
+    if (!width || !height) return i.Fail(error, "X11 target has empty geometry", false);
+    return true;
+}
 
 bool PresentConnection::Connect(const std::string &socket, std::string &error) {
     auto &i = *impl_; std::lock_guard<std::mutex> lock(i.mutex); i.Reset(); error.clear();
@@ -484,4 +501,73 @@ bool PresentConnection::TakeEvent(std::vector<uint8_t> &event) {
     if (i.events.empty()) return false;
     event = std::move(i.events.front()); i.events.pop_front(); return true;
 }
+}
+
+// GL thunks are loaded separately from libvexa. This C ABI keeps X11 protocol
+// handling here, shared with the Vulkan WSI, without linking the thunk to it.
+namespace {
+struct GlPresent {
+    Vexa::X11::PresentConnection connection;
+    struct Slot { AHardwareBuffer *buffer = nullptr; uint32_t window = 0, width = 0, height = 0, pixmap = 0; };
+    std::vector<Slot> slots;
+    size_t active = 0;
+    uint32_t serial = 0;
+    ~GlPresent() { for (auto &slot : slots) if (slot.buffer) AHardwareBuffer_release(slot.buffer); }
+};
+bool GlError(const char *op, const std::string &error) {
+    std::fprintf(stderr, "[VEXA][GLX] %s: %s\n", op, error.c_str());
+    return false;
+}
+}
+extern "C" __attribute__((visibility("default"))) void *Vexa_X11GlCreate() {
+    auto p = std::make_unique<GlPresent>(); std::string error;
+    if (!p->connection.Connect("", error)) { GlError("connect", error); return nullptr; }
+    return p.release();
+}
+extern "C" __attribute__((visibility("default"))) void Vexa_X11GlDestroy(void *handle) {
+    delete static_cast<GlPresent *>(handle);
+}
+extern "C" __attribute__((visibility("default"))) int Vexa_X11GlSize(void *handle, uint32_t window, uint32_t *w, uint32_t *h) {
+    if (!handle || !window || !w || !h) return 0;
+    std::string error;
+    if (!static_cast<GlPresent *>(handle)->connection.GetWindowSize(window, *w, *h, error)) return GlError("geometry", error);
+    return 1;
+}
+extern "C" __attribute__((visibility("default"))) AHardwareBuffer *Vexa_X11GlAcquire(void *handle, uint32_t window, uint32_t w, uint32_t h) {
+    if (!handle || !window || !w || !h) return nullptr;
+    auto &p = *static_cast<GlPresent *>(handle); std::string error;
+    size_t index = p.slots.size();
+    for (size_t i = 0; i < p.slots.size(); ++i)
+        if (!p.slots[i].pixmap || p.connection.IsIdle(p.slots[i].pixmap)) { index = i; break; }
+    if (index == p.slots.size() && p.slots.size() < 3) p.slots.emplace_back();
+    else if (index == p.slots.size()) {
+        index = (p.active + 1) % p.slots.size();
+        if (!p.connection.WaitIdle(p.slots[index].pixmap, 2000000000ULL, error)) { GlError("wait idle", error); return nullptr; }
+    }
+    auto &slot = p.slots[index];
+    if (slot.pixmap && (slot.window != window || slot.width != w || slot.height != h)) {
+        if (!p.connection.FreePixmap(slot.pixmap, error)) { GlError("free pixmap", error); return nullptr; }
+        slot.pixmap = 0; AHardwareBuffer_release(slot.buffer); slot.buffer = nullptr;
+    }
+    if (!slot.buffer) {
+        AHardwareBuffer_Desc d{}; d.width = w; d.height = h; d.layers = 1;
+        d.format = 5; // BGRA_8888 matches the pinned Xlorie texture channel contract.
+        d.usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+        if (AHardwareBuffer_allocate(&d, &slot.buffer) != 0 || !slot.buffer) { GlError("allocate", "AHardwareBuffer allocation failed"); return nullptr; }
+        if (!p.connection.ImportHardwareBuffer(window, w, h, slot.buffer, slot.pixmap, error)) {
+            GlError("import", error); AHardwareBuffer_release(slot.buffer); slot.buffer = nullptr; return nullptr;
+        }
+        slot.window = window; slot.width = w; slot.height = h;
+    }
+    p.active = index;
+    return slot.buffer;
+}
+extern "C" __attribute__((visibility("default"))) int Vexa_X11GlPresent(void *handle, uint32_t window) {
+    if (!handle) return 0;
+    auto &p = *static_cast<GlPresent *>(handle); std::string error;
+    if (p.active >= p.slots.size()) return 0;
+    const auto &slot = p.slots[p.active];
+    if (!slot.pixmap || slot.window != window) return 0;
+    if (!p.connection.QueuePresent(window, slot.pixmap, ++p.serial, error)) return GlError("present", error);
+    return 1;
 }

@@ -15,6 +15,8 @@ namespace Vexa::Runtime::Init {
 
     Vexa::Common::Result SetupParentThread(Resources &state);
 
+    void StopGuestThreads(Resources &state);
+
     void TeardownParentThread(Resources &state);
 }
 

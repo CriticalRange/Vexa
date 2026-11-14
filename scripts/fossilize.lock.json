@@ -1,0 +1,7 @@
+{
+  "source": "https://github.com/ValveSoftware/Fossilize",
+  "commit": "556da9ff7d7616704dda515756219ab1dab693ec",
+  "patch": "scripts/patches/fossilize-vexa-cache.patch",
+  "license": "MIT",
+  "scope": "Brawlhalla capture/replay and ARM64 Mali persistent pipeline cache"
+}

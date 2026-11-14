@@ -1,5 +1,9 @@
 package com.critical.vexaemulator
 
+import com.critical.vexaemulator.state.*
+import com.critical.vexaemulator.ui.currentGameStatus
+import com.critical.vexaemulator.ui.GameStatusLabel
+import com.critical.vexaemulator.ui.SecondaryButton
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -12,9 +16,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,8 +33,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,8 +48,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.critical.vexaemulator.guest.CustomGuestStore
@@ -46,6 +63,7 @@ import com.critical.vexaemulator.guest.GuestProgram
 import com.critical.vexaemulator.logging.LogCategory
 import com.critical.vexaemulator.logging.LogLevel
 import com.critical.vexaemulator.logging.VexaLogger
+import com.critical.vexaemulator.steam.library.SteamBuild
 import com.critical.vexaemulator.steam.library.SteamLibrary
 import com.critical.vexaemulator.ui.DownloadStatusBar
 import com.critical.vexaemulator.ui.MetaItem
@@ -58,14 +76,19 @@ import com.critical.vexaemulator.ui.SwitchRow
 import com.critical.vexaemulator.ui.TinyPill
 import com.critical.vexaemulator.ui.VexaButton
 import com.critical.vexaemulator.ui.VexaGlyph
+import com.critical.vexaemulator.ui.VexaIcon
 import com.critical.vexaemulator.ui.VexaPrefs
+import com.critical.vexaemulator.ui.platformName
 import com.critical.vexaemulator.ui.rememberSteamDetails
+import com.critical.vexaemulator.ui.theme.ButtonShape
+import com.critical.vexaemulator.ui.theme.CardShape
 import com.critical.vexaemulator.ui.theme.VexaEmulatorTheme
 import com.critical.vexaemulator.ui.theme.VexaMotion
 import com.critical.vexaemulator.ui.theme.VexaTheme
 import com.critical.vexaemulator.ui.theme.resolveDark
 import com.critical.vexaemulator.ui.typeBadge
 import kotlinx.coroutines.launch
+import java.io.File
 
 class ProgramActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -133,6 +156,8 @@ private fun ProgramScreen(
     val c = VexaTheme.colors
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
+    val detailsScroll = rememberScrollState()
+    var retrying by remember { mutableStateOf(false) }
     val library by SteamLibrary.state.collectAsState()
     val appId = program.steamAppId?.toIntOrNull()
     val progress = appId?.let { library.downloads[it] }
@@ -144,25 +169,38 @@ private fun ProgramScreen(
     val listed = appId?.let { id -> library.games.find { it.appId == id } }
     val canDownload = appId != null && !canStart && progress == null && listed?.installed != true &&
         listed?.installable != false && listed?.owned != false
+    val status = currentGameStatus(program.id, program.steamAppId, canStart,
+        owned = listed?.owned != false, detailsKnown = listed?.detailsReady != false,
+        installable = canDownload)
+    val sessionActive = status.phase == GamePhase.Starting || status.phase == GamePhase.Running
     val details = rememberSteamDetails(program)
     var showTechnical by remember(programId) { mutableStateOf(false) }
     var vulkan by remember { mutableStateOf(VexaPrefs.vulkanFor(programId)) }
     var pad by remember { mutableStateOf(VexaPrefs.padFor(programId)) }
     var uncapped by remember { mutableStateOf(VexaPrefs.uncappedFor(programId)) }
+    var detailedHud by remember { mutableStateOf(VexaPrefs.detailedDxvkHudFor(programId)) }
     var stretch by remember { mutableStateOf(VexaPrefs.stretchFor(programId)) }
-    Box(Modifier.fillMaxSize().background(c.bgBase)) {
+    var actionHeight by remember { mutableIntStateOf(0) }
+    val actionBottom = with(LocalDensity.current) { actionHeight.toDp() } + 16.dp
+    BoxWithConstraints(Modifier.fillMaxSize().background(c.bgBase)) {
+        val actionMaxHeight = maxHeight * 0.45f
         Column(
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(detailsScroll)
                 .statusBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 180.dp),
+                .padding(bottom = actionBottom),
         ) {
             Spacer(Modifier.height(4.dp))
             SubscreenHeader(title = "Game details", onBack = onBack)
             Spacer(Modifier.height(16.dp))
-            SteamGameHero(program, details)
+            val described = launch ?: program
+            val platform =
+                described.platformName(
+                    File(CustomGuestStore.guestDir(context, described.id), described.fileName),
+                )
+            SteamGameHero(program, details, platform)
             Text(
                 text = if (showTechnical) "Hide launch details" else "Show launch details",
                 color = c.textSecondary,
@@ -204,6 +242,18 @@ private fun ProgramScreen(
                             VexaPrefs.updateUncappedFor(programId, it)
                         },
                     )
+                    if (platform == "Windows") {
+                        SwitchRow(
+                            label = "Detailed performance overlay",
+                            description = "Show DXVK statistics · applies on next launch",
+                            checked = detailedHud,
+                            icon = VexaGlyph.Activity,
+                            onCheckedChange = {
+                                detailedHud = it
+                                VexaPrefs.updateDetailedDxvkHudFor(programId, it)
+                            },
+                        )
+                    }
                     SwitchRow(
                         label = "Stretch to screen",
                         description = "Fill the display instead of keeping the game's aspect",
@@ -220,6 +270,9 @@ private fun ProgramScreen(
         Column(
             Modifier
                 .align(androidx.compose.ui.Alignment.BottomCenter)
+                .heightIn(max = actionMaxHeight)
+                .onSizeChanged { actionHeight = it.height }
+                .verticalScroll(rememberScrollState())
                 .fillMaxWidth()
                 .background(c.bgBase)
                 .navigationBarsPadding()
@@ -230,26 +283,176 @@ private fun ProgramScreen(
                     appId = appId,
                     title = details?.name ?: program.title,
                     progress = progress,
+                    onPauseResume = { SteamLibrary.toggleDownloadPause(appId) },
                     onCancel = { SteamLibrary.cancelInstall(appId) },
                 )
                 Spacer(Modifier.height(10.dp))
             }
+            GameStatusLabel(status)
+            Spacer(Modifier.height(8.dp))
+            status.issue?.let { issue ->
+                Text(issue.explanation, color = c.textPrimary)
+                Spacer(Modifier.height(8.dp))
+                if (issue.signIn) {
+                    SecondaryButton("Check Steam account", {
+                        context.startActivity(Intent(context, AccountActivity::class.java))
+                    }, Modifier.fillMaxWidth())
+                }
+                if (issue.downloadBuild != null && progress == null) {
+                    SecondaryButton(if (retrying) "Preparing download…" else "Retry download", {
+                        retrying = true
+                        appId?.let { id -> scope.launch {
+                            try {
+                                SteamLibrary.retryInstall(context, id, SteamBuild.valueOf(issue.downloadBuild))
+                            } finally { retrying = false }
+                        } }
+                    }, Modifier.fillMaxWidth(), enabled = !retrying)
+                }
+                if (issue.downloadBuild == null) SecondaryButton("Review game settings", {
+                    scope.launch { detailsScroll.animateScrollTo(detailsScroll.maxValue) }
+                }, Modifier.fillMaxWidth())
+                SecondaryButton("Show logs", {
+                    context.startActivity(Intent(context, LogsActivity::class.java))
+                }, Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+            }
             when {
-                canStart -> VexaButton(
-                    text = "Start ${details?.name ?: program.title}",
+                sessionActive -> VexaButton(
+                    text = "Return to game",
+                    onClick = { context.startActivity(Intent(context, GameActivity::class.java)
+                        .putExtra(GameActivity.EXTRA_PROGRAM_ID, launch?.id ?: program.id)
+                        .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                canStart && progress == null -> VexaButton(
+                    text = if (status.issue != null) "Try launching again" else "Play ${details?.name ?: program.title}",
                     icon = VexaGlyph.Play,
                     onClick = { launch?.let(onStart) },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                canDownload -> VexaButton(
-                    text = "Download",
-                    icon = VexaGlyph.Play,
-                    onClick = { appId?.let { SteamLibrary.install(context, it) } },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                canDownload -> {
+                    val detailsKnown = listed?.detailsReady == true
+                    DownloadBuildRow(
+                        linuxEnabled = !detailsKnown || listed?.linuxAvailable == true,
+                        windowsEnabled = !detailsKnown || listed?.windowsAvailable == true,
+                        onInstall = { build -> appId?.let { SteamLibrary.install(context, it, build) } },
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+private fun DownloadBuildRow(
+    linuxEnabled: Boolean,
+    windowsEnabled: Boolean,
+    onInstall: (SteamBuild) -> Unit,
+) {
+    val initial = if (linuxEnabled || !windowsEnabled) SteamBuild.Linux else SteamBuild.Windows
+    var selected by remember { mutableStateOf(initial) }
+    val current = when {
+        selected == SteamBuild.Windows && windowsEnabled -> SteamBuild.Windows
+        selected == SteamBuild.Linux && linuxEnabled -> SteamBuild.Linux
+        windowsEnabled -> SteamBuild.Windows
+        else -> SteamBuild.Linux
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        VexaButton(
+            text = "Download",
+            icon = VexaGlyph.Play,
+            onClick = { onInstall(current) },
+            modifier = Modifier.weight(1f),
+        )
+        BuildMenu(
+            selected = current,
+            linuxEnabled = linuxEnabled,
+            windowsEnabled = windowsEnabled,
+            onSelect = { build ->
+                selected = build
+                onInstall(build)
+            },
+        )
+    }
+}
+
+@Composable
+private fun BuildMenu(
+    selected: SteamBuild,
+    linuxEnabled: Boolean,
+    windowsEnabled: Boolean,
+    onSelect: (SteamBuild) -> Unit,
+) {
+    val c = VexaTheme.colors
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .height(56.dp)
+                .clip(ButtonShape)
+                .background(c.surface2)
+                .border(1.dp, c.hairline, ButtonShape)
+                .clickable { open = true }
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                selected.menuLabel,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    color = c.textPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(6.dp))
+            VexaIcon(VexaGlyph.ChevronDown, tint = c.textSecondary, size = 16.dp)
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            containerColor = c.bgElevated,
+            shape = CardShape,
+            border = BorderStroke(1.dp, c.hairline),
+        ) {
+            BuildMenuItem(SteamBuild.Linux, linuxEnabled, selected == SteamBuild.Linux) {
+                open = false
+                onSelect(SteamBuild.Linux)
+            }
+            BuildMenuItem(SteamBuild.Windows, windowsEnabled, selected == SteamBuild.Windows) {
+                open = false
+                onSelect(SteamBuild.Windows)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BuildMenuItem(
+    build: SteamBuild,
+    enabled: Boolean,
+    picked: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = VexaTheme.colors
+    DropdownMenuItem(
+        text = {
+            Text(
+                build.menuLabel,
+                color = when {
+                    !enabled -> c.textTertiary
+                    picked -> c.plasma
+                    else -> c.textPrimary
+                },
+                fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+            )
+        },
+        enabled = enabled,
+        onClick = onClick,
+    )
 }
 
 @Composable
@@ -274,6 +477,11 @@ private fun ProgramDetailCard(program: GuestProgram) {
         ) { shown ->
             val (typeLabel, typeColor) = shown.typeBadge()
             val appId = shown.steamAppId ?: shown.env.firstOrNull { it.startsWith("SteamAppId=") }?.substringAfter("=")
+            val platform =
+                shown.platformName(
+                    File(CustomGuestStore.guestDir(context, shown.id), shown.fileName)
+                        .takeIf { shown.fileName.isNotEmpty() },
+                )
             Column(modifier = Modifier.padding(vertical = 14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -288,7 +496,7 @@ private fun ProgramDetailCard(program: GuestProgram) {
                 Spacer(Modifier.height(8.dp))
                 Text(text = shown.summary, style = MaterialTheme.typography.bodyMedium.copy(color = c.textSecondary))
                 Spacer(Modifier.height(14.dp))
-                MetadataRow(items = detailMeta(shown, path, appId, c.plasma, c.ultraviolet, c.success))
+                MetadataRow(items = detailMeta(shown, path, appId, platform, c.plasma, c.ultraviolet, c.success))
             }
         }
     }
@@ -298,16 +506,21 @@ private fun detailMeta(
     program: GuestProgram,
     path: String,
     appId: String?,
+    platform: String?,
     argv: Color,
     env: Color,
     ok: Color,
-): List<MetaItem> = buildList {
-    if (program.preinstalled && !program.userAdded) add(MetaItem("preinstalled", ok, VexaGlyph.Check))
-    if (program.userAdded) add(MetaItem("added", ok, VexaGlyph.Check))
-    add(MetaItem(program.fileName, null, VexaGlyph.Terminal))
-    add(MetaItem(program.arch ?: "x86_64", null, VexaGlyph.Cube))
-    if (!appId.isNullOrBlank()) add(MetaItem("SteamAppId $appId", argv, VexaGlyph.Activity))
-    add(MetaItem(path, null, VexaGlyph.ChevronRight))
-    if (program.args.isNotEmpty()) add(MetaItem("argv: ${program.args.joinToString(" ")}", argv, VexaGlyph.ChevronRight))
-    program.env.forEach { add(MetaItem("env: $it", env, VexaGlyph.Activity)) }
-}
+): List<MetaItem> =
+    buildList {
+        if (program.preinstalled && !program.userAdded) add(MetaItem("preinstalled", ok, VexaGlyph.Check))
+        if (program.userAdded) add(MetaItem("added", ok, VexaGlyph.Check))
+        platform?.let { add(MetaItem(it, ok, VexaGlyph.Monitor)) }
+        add(MetaItem(program.fileName, null, VexaGlyph.Terminal))
+        add(MetaItem(program.arch ?: "x86_64", null, VexaGlyph.Cube))
+        if (!appId.isNullOrBlank()) add(MetaItem("SteamAppId $appId", argv, VexaGlyph.Activity))
+        add(MetaItem(path, null, VexaGlyph.ChevronRight))
+        if (program.args.isNotEmpty()) {
+            add(MetaItem("argv: ${program.args.joinToString(" ")}", argv, VexaGlyph.ChevronRight))
+        }
+        program.env.forEach { add(MetaItem("env: $it", env, VexaGlyph.Activity)) }
+    }

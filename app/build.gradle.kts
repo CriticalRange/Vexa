@@ -106,6 +106,29 @@ val build32BitThunks =
 val enableRuntimeShaderTranslator =
     providers.environmentVariable("VEXA_ENABLE_RUNTIME_SHADER_TRANSLATOR").orElse("OFF")
 
+// FEX build switches: Gradle property (-PNAME=ON) or environment variable, ON/OFF.
+fun fexSwitch(name: String, default: String): String {
+    val prop = (findProperty(name) as? String)?.takeIf { it.isNotBlank() }
+    val env = System.getenv(name)?.takeIf { it.isNotBlank() }
+    val value = (prop ?: env ?: default).uppercase()
+    require(value == "ON" || value == "OFF") { "$name must be ON or OFF, got '$value'" }
+    return value
+}
+// Assertions add an IR validation pass to every compiled block and full ELF
+// header/relocation parsing to every library mmap, which shows up as JIT and
+// load-time stutter. Enable them for debugging only; libvexa follows the FEX
+// build's setting automatically (see src/main/cpp/CMakeLists.txt).
+val fexAssertions = fexSwitch("VEXA_FEX_ASSERTIONS", "OFF")
+// Link-time optimization of FEXCore/LinuxEmulation (upstream FEX default).
+val fexLto = fexSwitch("VEXA_FEX_LTO", "ON")
+// FEX's rpmalloc allocator. Stays OFF by default until the app-process
+// validation tracked in TODO.md establishes the allocator policy.
+val fexAllocator = fexSwitch("VEXA_FEX_ALLOCATOR", "OFF")
+// Release builds must use exactly the pinned, committed FEX tree.
+val strictFexPin: Boolean =
+    fexSwitch("VEXA_STRICT_FEX_PIN", "OFF") == "ON" ||
+        gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
+
 fun hostToolPath(): String {
     val extras = mutableListOf<String>()
     val hostTools = File(fexRoot.get(), ".hosttools")
@@ -340,10 +363,13 @@ val buildI386X11Shims by tasks.registering(Exec::class) {
 
 val verifyFexCompat by tasks.registering(Exec::class) {
     group = "build setup"
-    description = "Checks the FEX checkout contains the pinned commit (tools/fex.lock.json) and VEXA patches."
+    description = "Checks the FEX checkout contains the pinned commit (scripts/fex.lock.json) and VEXA patches. " +
+        "Release builds (or -PVEXA_STRICT_FEX_PIN=ON) require HEAD to equal the pin with a clean tree."
     workingDir = rootProject.rootDir
-    commandLine(pythonExe, rootProject.file("tools/apply_fex_compat.py").absolutePath,
+    val args = mutableListOf(pythonExe, rootProject.file("scripts/apply_fex_compat.py").absolutePath,
         "--fex-root", fexRoot.get(), "--check")
+    if (strictFexPin) args += "--strict"
+    commandLine(args)
 }
 
 val configureFexAndroid by
@@ -367,9 +393,10 @@ tasks.registering(org.gradle.api.tasks.Exec::class) {
         "-DCMAKE_TOOLCHAIN_FILE=${ndkToolchain.get()}",
         "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
         "-DTUNE_CPU=none",
+        "-DUSE_LINKER=lld",
         "-DPKG_CONFIG_EXECUTABLE=${pkgConfig.absolutePath}",
         "-DPython_EXECUTABLE=$pythonExe",
-        "-DENABLE_ASSERTIONS=ON",
+        "-DENABLE_ASSERTIONS=$fexAssertions",
         "-DANDROID_ABI=arm64-v8a",
         "-DANDROID_PLATFORM=android-30",
         "-DANDROID_STL=c++_shared",
@@ -380,9 +407,10 @@ tasks.registering(org.gradle.api.tasks.Exec::class) {
         "-DBUILD_THUNKS=${buildThunks.get()}",
         "-DVEXA_BUILD_32BIT_THUNKS=${build32BitThunks.get()}",
         "-DENABLE_GDB_SYMBOLS=OFF",
-        "-DENABLE_LTO=OFF",
+        "-DENABLE_LTO=$fexLto",
         "-DENABLE_CCACHE=OFF",
         "-DENABLE_WERROR=OFF",
+        "-DENABLE_FEX_ALLOCATOR=$fexAllocator",
         "-DENABLE_JEMALLOC=OFF",
         "-DENABLE_JEMALLOC_GLIBC_ALLOC=OFF"
     )
@@ -397,7 +425,9 @@ tasks.registering(org.gradle.api.tasks.Exec::class) {
             "-DENABLE_EGL_THUNKS=ON",
             "-DENABLE_VULKAN_THUNKS=ON",
             "-DENABLE_WAYLAND_THUNKS=OFF",
-            "-DENABLE_VDSO_THUNKS=OFF",
+            // Guest vDSO: clock_gettime/gettimeofday/time/getcpu thunk to the host vDSO
+            // instead of each being a full emulated syscall.
+            "-DENABLE_VDSO_THUNKS=ON",
             "-DVEXA_ENABLE_RUNTIME_SHADER_TRANSLATOR=${enableRuntimeShaderTranslator.get()}",
             "-DVEXA_GUEST_CC=${cmakePath(File(ndkPrebuilt, "bin/clang.exe").absolutePath)}",
             "-DVEXA_GUEST_CXX=${cmakePath(File(ndkPrebuilt, "bin/clang++.exe").absolutePath)}",
@@ -449,7 +479,7 @@ val buildFEXCore = tasks.register<org.gradle.api.tasks.Exec>("buildFEXCore") {
             "--target", "guest-libs"
         )
         if (build32BitThunks.get() == "ON") {
-            buildArgs += listOf("--target", "GL-host-32", "--target", "guest-libs-32")
+            buildArgs += listOf("--target", "GL-host-32", "--target", "vulkan-host-32", "--target", "guest-libs-32")
         }
     }
     buildArgs += "-j"
@@ -572,6 +602,10 @@ val stageSDL3Thunks by tasks.registering(Exec::class) {
     dependsOn(buildI386X11Shims)
     environment("VEXA_BUILD_32BIT_THUNKS", build32BitThunks.get())
     environment("FEX_BUILD_DIR", fexBuildDir.get())
+    val ndkRoot = File(ndkToolchain.get()).parentFile.parentFile.parentFile
+    val llvmHost = if (isWindowsHost) "windows-x86_64" else "linux-x86_64"
+    val nmName = if (isWindowsHost) "llvm-nm.exe" else "llvm-nm"
+    environment("VEXA_GL_NM", ndkRoot.resolve("toolchains/llvm/prebuilt/$llvmHost/bin/$nmName").absolutePath)
     onlyIf { buildThunks.get() == "ON" }
     commandLine(
         pythonExe,
@@ -598,7 +632,7 @@ val writeBuildManifest by tasks.registering(WriteBuildManifest::class) {
     dependsOn(stageSDL3Thunks)
     mustRunAfter(stageGuestRuntime)
     outputs.upToDateWhen { false }
-    command.set(listOf(pythonExe, rootProject.file("tools/build_manifest.py").absolutePath,
+    command.set(listOf(pythonExe, rootProject.file("scripts/build_manifest.py").absolutePath,
         "--fex-root", fexRoot.get(), "--fex-build", fexBuildDir.get()))
 }
 
@@ -627,6 +661,7 @@ dependencies {
     // Java port of SteamKit. The Android RSA path needs BouncyCastle by name;
     // coroutines-jdk8 is what JavaSteam uses to bridge its callback futures.
     implementation("in.dragonbra:javasteam:1.8.0")
+    implementation("com.squareup.okhttp3:okhttp:5.3.2")
     // JavaSteam's optional depot codecs are not pulled in transitively.
     implementation("org.tukaani:xz:1.12")
     implementation("com.github.luben:zstd-jni:1.5.7-6@aar")
@@ -641,3 +676,15 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
+// Capture/replay executables are generated from the pinned, patched source.
+val prepareShaderTools by tasks.registering(Exec::class) {
+    workingDir(rootProject.projectDir)
+    commandLine("python", "scripts/build_shader_tools.py")
+    inputs.files(rootProject.file("scripts/build_shader_tools.py"),
+        rootProject.file("scripts/fossilize.lock.json"),
+        rootProject.file("scripts/patches/fossilize-vexa-cache.patch"))
+    outputs.files("src/main/jniLibs/arm64-v8a/libVkLayer_fossilize.so",
+        "src/main/jniLibs/arm64-v8a/libvexashaderreplay.so",
+        "src/main/jniLibs/arm64-v8a/libvexashadermerge.so")
+}
+tasks.named("preBuild") { dependsOn(prepareShaderTools) }

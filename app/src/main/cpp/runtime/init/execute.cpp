@@ -15,10 +15,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <cerrno>
+#include <signal.h>
+#include <pthread.h>
 
 #include "../../logging/native_log.h"
 #include "../../common/status.h"
 #include "execute.h"
+#include "syscalls.h"
 
 namespace Vexa::Runtime::Init {
     namespace {
@@ -111,6 +114,7 @@ namespace Vexa::Runtime::Init {
         bool vdsoLoaded{false};
         bool codeLoaderBound{false};
         auto cleanupRuntimeState = [&]() {
+            StopGuestThreads(state);
             if (state.parentThread && state.parentThread->Thread && state.linuxSyscallHandler) {
                 if (vdsoLoaded) {
                     FEX::VDSO::UnloadVDSOMapping(state.parentThread->Thread, state.linuxSyscallHandler,
@@ -179,7 +183,7 @@ namespace Vexa::Runtime::Init {
 
             ELFCodeLoader loader(
                     binary, //filename (also path)
-                    -1, //ProgramFDFromEnv
+                    paths.execFd, // ELFCodeLoader consumes the inherited FD and removes the synthetic argv[0].
                     rootfs, // rootfs obviously
                     args,
                     parsedArgs,
@@ -202,6 +206,8 @@ namespace Vexa::Runtime::Init {
             VEXA_LOGI(env, "FEX", "ELF Loader successful", "{}");
             state.linuxSyscallHandler->SetCodeLoader(&loader);
             codeLoaderBound = true;
+
+            state.linuxSyscallHandler->DeserializeSeccompFD(state.parentThread, paths.seccompFd);
 
             vdso = FEX::VDSO::LoadVDSOThunks(
                     state.parentThread->Thread,
@@ -249,8 +255,7 @@ namespace Vexa::Runtime::Init {
             }
 
             // Validation RIP is executable
-            const bool abi64 =
-                    state.syscallHandler->GetOSABI() == FEXCore::HLE::SyscallOSABI::OS_LINUX64;
+            const bool abi64 = state.linuxSyscallHandler->Is64BitMode();
             if (loader.Is64BitMode() != abi64) {
                 const auto fields = Vexa::Log::AddFields({
                                                              Vexa::Log::F("loaderIs64", loader.Is64BitMode()),
@@ -319,7 +324,24 @@ namespace Vexa::Runtime::Init {
             loader.CloseFDs();
 
             VEXA_LOGI(env, "FEX", "ExecuteThread begin", "{}");
-            state.ctx->ExecuteThread(state.parentThread->Thread);
+            // The exited leader parks with host signals blocked. Restore the
+            // caller's mask on normal return and C++ exception unwinding.
+            struct SignalMaskGuard {
+                sigset_t saved{};
+                bool valid{pthread_sigmask(SIG_SETMASK, nullptr, &saved) == 0};
+                ~SignalMaskGuard() {
+                    if (valid) pthread_sigmask(SIG_SETMASK, &saved, nullptr);
+                }
+            };
+            {
+                SignalMaskGuard mask;
+                if (!mask.valid) {
+                    cleanupRuntimeState();
+                    return {Vexa::Common::Code::InternalError, Vexa::Common::Phase::Execute,
+                            "Could not save host signal mask"};
+                }
+                state.ctx->ExecuteThread(state.parentThread->Thread);
+            }
             VEXA_LOGI(env, "FEX", "ExecuteThread returned", "{}");
 
             cleanupRuntimeState();

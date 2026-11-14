@@ -1,7 +1,9 @@
 package com.critical.vexaemulator.ui.online
+import com.critical.vexaemulator.ui.currentGameStatus
+import com.critical.vexaemulator.ui.GameStatusLabel
+import com.critical.vexaemulator.guest.GuestCatalog
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,7 +24,6 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,11 +43,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.critical.vexaemulator.steam.SteamLink
+import com.critical.vexaemulator.steam.SteamUiState
 import com.critical.vexaemulator.steam.library.CatalogKind
 import com.critical.vexaemulator.steam.library.OnlineGame
 import com.critical.vexaemulator.steam.library.SteamLibrary
-import com.critical.vexaemulator.ui.downloadListInset
-import com.critical.vexaemulator.ui.GhostButton
 import com.critical.vexaemulator.ui.SecondaryButton
 import com.critical.vexaemulator.ui.SectionCard
 import com.critical.vexaemulator.ui.TinyPill
@@ -58,95 +59,30 @@ fun OnlineGamesScreen(
     columns: Int,
     modifier: Modifier = Modifier,
     gridState: LazyGridState? = null,
-    scrollState: ScrollState? = null,
+    reloadKey: Int = 0,
+    bottom: androidx.compose.ui.unit.Dp = 20.dp,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val library by SteamLibrary.state.collectAsState()
-    LaunchedEffect(kind) {
-        SteamLibrary.refresh(context, kind)
+    val steamState by SteamLink.state.collectAsState()
+    val accountId = (steamState as? SteamUiState.SignedIn)?.steamId
+    LaunchedEffect(kind, reloadKey, accountId) {
+        SteamLibrary.refresh(context, kind, force = kind == CatalogKind.Owned)
     }
-    val bottom = downloadListInset(library.downloads.size)
     val retry: () -> Unit = { scope.launch { SteamLibrary.refresh(context, kind, force = true) } }
     val loadMore: () -> Unit = { scope.launch { SteamLibrary.loadMore(context) } }
-    if (gridState != null) {
-        OwnedGameGrid(
-            library = library,
-            kind = kind,
-            columns = columns,
-            gridState = gridState,
-            bottom = bottom,
-            onOpen = { openProgram(context, it) },
-            onRetry = retry,
-            onLoadMore = loadMore,
-            modifier = modifier,
-        )
-    } else {
-        CatalogColumn(
-            library = library,
-            kind = kind,
-            columns = columns,
-            bottom = bottom,
-            scrollState = scrollState,
-            onOpen = { openProgram(context, it) },
-            onRetry = retry,
-            onLoadMore = loadMore,
-            modifier = modifier,
-        )
-    }
-}
-
-@Composable
-private fun CatalogColumn(
-    library: com.critical.vexaemulator.steam.library.OnlineLibraryState,
-    kind: CatalogKind,
-    columns: Int,
-    bottom: androidx.compose.ui.unit.Dp,
-    scrollState: ScrollState?,
-    onOpen: (OnlineGame) -> Unit,
-    onRetry: () -> Unit,
-    onLoadMore: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val scroll = scrollState ?: androidx.compose.foundation.rememberScrollState()
-    Column(
-        modifier
-            .fillMaxSize()
-            .verticalScroll(scroll)
-            .navigationBarsPadding()
-            .padding(bottom = bottom),
-    ) {
-        CatalogNotices(library, kind, onRetry)
-        if (columns > 1) {
-            library.games.chunked(columns).forEach { rowItems ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rowItems.forEach { game ->
-                        GameRow(
-                            game = game,
-                            onOpen = { onOpen(game) },
-                            modifier = Modifier.weight(1f),
-                            grid = true,
-                        )
-                    }
-                    repeat(columns - rowItems.size) { Spacer(Modifier.weight(1f)) }
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-        } else {
-            library.games.forEach { game ->
-                GameRow(game = game, onOpen = { onOpen(game) })
-                Spacer(Modifier.height(8.dp))
-            }
-        }
-        if (library.canLoadMore) {
-            SecondaryButton(
-                text = if (library.loading) "Loading" else "Load more",
-                onClick = onLoadMore,
-                enabled = !library.loading,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
+    OwnedGameGrid(
+        library = library,
+        kind = kind,
+        columns = columns,
+        gridState = gridState ?: androidx.compose.foundation.lazy.grid.rememberLazyGridState(),
+        bottom = bottom,
+        onOpen = { openProgram(context, it) },
+        onRetry = retry,
+        onLoadMore = loadMore,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -200,6 +136,7 @@ private fun CatalogNotices(
     onRetry: () -> Unit,
 ) {
     val colors = VexaTheme.colors
+    val context = LocalContext.current
     Column(Modifier.fillMaxWidth()) {
         if (library.loading) {
             Spacer(Modifier.height(10.dp))
@@ -239,17 +176,25 @@ private fun CatalogNotices(
         if (library.message.isNotBlank() && !library.connectionProblem) {
             Spacer(Modifier.height(10.dp))
             Text(library.message, color = colors.textSecondary)
+            if (!library.loading) {
+                SecondaryButton("Refresh library", onRetry, Modifier.fillMaxWidth())
+            }
         }
         if (library.games.isEmpty() && !library.loading && !library.connectionProblem) {
             Spacer(Modifier.height(10.dp))
             Text(
                 when {
-                    library.signedOut -> "Signed out."
+                    library.signedOut -> "Sign in to Steam to see your games."
                     kind == CatalogKind.Owned -> "No owned games to show."
                     else -> "No games on this page."
                 },
                 color = colors.textTertiary,
             )
+            if (library.signedOut) {
+                SecondaryButton("Sign in to Steam", {
+                    context.startActivity(android.content.Intent(context, com.critical.vexaemulator.AccountActivity::class.java))
+                }, Modifier.fillMaxWidth())
+            }
         } else if (library.games.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
         }
@@ -290,21 +235,24 @@ private fun GameRow(
                 )
             }
             Spacer(Modifier.height(8.dp))
-            if (game.installable && !game.installed) {
-                TinyPill("Linux version available!", colors.success)
-            } else {
-                Text(statusText(game), color = colors.textTertiary)
-            }
+            GameStatusLabel(currentGameStatus("steam-${game.appId}", ready =
+                GuestCatalog.find("steam-${game.appId}")?.fileName?.isNotBlank() == true,
+                owned = game.owned, detailsKnown = game.detailsReady, installable = game.installable))
         }
     }
 }
+private fun availabilityText(game: OnlineGame): String = when {
+    game.linuxAvailable && game.windowsAvailable -> "Linux and Windows builds"
+    game.windowsAvailable -> "Windows version available!"
+    else -> "Linux version available!"
+}
+
 private fun statusText(game: OnlineGame): String = when {
     !game.owned -> "Not owned"
-    game.installed -> "Linux build installed"
+    game.installed -> "Installed"
     !game.detailsReady -> "Download availability not checked"
-    game.installable -> "Linux version available!"
-    // TODO: Proton later. Shown when the app info has no Linux depot.
-    else -> "No Linux depot yet"
+    game.installable -> availabilityText(game)
+    else -> "No downloadable depot yet"
 }
 @Composable
 private fun HeaderImage(appId: Int, grid: Boolean) {

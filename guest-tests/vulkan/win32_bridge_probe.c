@@ -1,0 +1,120 @@
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
+int _fltused = 0;
+typedef void *HANDLE;
+__declspec(dllimport) HANDLE __stdcall LoadLibraryA(const char*);
+__declspec(dllimport) void* __stdcall GetProcAddress(HANDLE, const char*);
+__declspec(dllimport) HANDLE __stdcall CreateFileA(const char*, unsigned long, unsigned long, void*, unsigned long, unsigned long, HANDLE);
+__declspec(dllimport) int __stdcall WriteFile(HANDLE, const void*, unsigned long, unsigned long*, void*);
+__declspec(dllimport) void __stdcall ExitProcess(unsigned int);
+void *memset(void* output, int byte, size_t count) { unsigned char *p = output; while (count--) *p++ = byte; return output; }
+static HANDLE log_file;
+static void log_line(const char* text, unsigned value) {
+  char hex[11] = " 00000000\n";
+  const char *digits = "0123456789abcdef";
+  unsigned long length = 0, written;
+  while (text[length]) length++;
+  for (unsigned i = 0; i < 8; i++) hex[8-i] = digits[(value >> (i*4)) & 15];
+  WriteFile(log_file, text, length, &written, 0);
+  WriteFile(log_file, hex, 10, &written, 0);
+}
+#define CHECK(label, call) do { VkResult result = (call); log_line(label, result); if (result != VK_SUCCESS) ExitProcess(1); } while (0)
+void probe_entry(void) {
+  log_file = CreateFileA("win32-vulkan-probe.log", 0x40000000, 3, 0, 2, 0x80, 0);
+  HANDLE library = LoadLibraryA("vulkan-1.dll");
+  if (!library) { log_line("load failed", 0); ExitProcess(2); }
+  PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)GetProcAddress(library, "vkGetInstanceProcAddr");
+  PFN_vkCreateInstance create_instance = (PFN_vkCreateInstance)gipa(0, "vkCreateInstance");
+  VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, 0, "VEXA ABI probe", 0, 0, 0, VK_API_VERSION_1_3};
+  VkInstanceCreateInfo info = {0}; info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO; info.pApplicationInfo = &app;
+  VkInstance instance;
+  CHECK("create-instance", create_instance(&info, 0, &instance));
+  PFN_vkEnumeratePhysicalDevices enumerate = (PFN_vkEnumeratePhysicalDevices)gipa(instance, "vkEnumeratePhysicalDevices");
+  VkPhysicalDevice devices[16]; uint32_t count = 16;
+  CHECK("enumerate", enumerate(instance, &count, devices));
+  PFN_vkGetPhysicalDeviceQueueFamilyProperties families_fn = (PFN_vkGetPhysicalDeviceQueueFamilyProperties)gipa(instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+  VkQueueFamilyProperties families[32]; count = 32;
+  families_fn(devices[0], &count, families);
+  unsigned family = 0; while (family < count && !(families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT)) family++;
+  if (family == count) ExitProcess(3);
+  float priority = 1;
+  VkDeviceQueueCreateInfo queue_info = {0}; queue_info.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+  queue_info.queueFamilyIndex = family; queue_info.queueCount = 1; queue_info.pQueuePriorities = &priority;
+  VkDeviceCreateInfo device_info = {0}; device_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+  device_info.queueCreateInfoCount = 1; device_info.pQueueCreateInfos = &queue_info;
+  PFN_vkCreateDevice create_device = (PFN_vkCreateDevice)gipa(instance, "vkCreateDevice");
+  VkDevice device;
+  CHECK("create-device", create_device(devices[0], &device_info, 0, &device));
+  PFN_vkGetDeviceProcAddr gdpa = (PFN_vkGetDeviceProcAddr)gipa(instance, "vkGetDeviceProcAddr");
+  PFN_vkGetDeviceQueue queue_fn = (PFN_vkGetDeviceQueue)gdpa(device, "vkGetDeviceQueue");
+  VkQueue queue; queue_fn(device, family, 0, &queue);
+  PFN_vkQueueWaitIdle idle = (PFN_vkQueueWaitIdle)gdpa(device, "vkQueueWaitIdle");
+  CHECK("queue-idle", idle(queue));
+#define VKCHECK(call) CHECK(#call, call)
+  PFN_vkAllocateDescriptorSets vkAllocateDescriptorSets = (PFN_vkAllocateDescriptorSets)gdpa(device, "vkAllocateDescriptorSets");
+  if (!vkAllocateDescriptorSets) ExitProcess(8);
+  PFN_vkCreateDescriptorPool vkCreateDescriptorPool = (PFN_vkCreateDescriptorPool)gdpa(device, "vkCreateDescriptorPool");
+  if (!vkCreateDescriptorPool) ExitProcess(8);
+  PFN_vkCreateDescriptorSetLayout vkCreateDescriptorSetLayout = (PFN_vkCreateDescriptorSetLayout)gdpa(device, "vkCreateDescriptorSetLayout");
+  if (!vkCreateDescriptorSetLayout) ExitProcess(8);
+  PFN_vkCreateDescriptorUpdateTemplate vkCreateDescriptorUpdateTemplate = (PFN_vkCreateDescriptorUpdateTemplate)gdpa(device, "vkCreateDescriptorUpdateTemplate");
+  if (!vkCreateDescriptorUpdateTemplate) ExitProcess(8);
+  PFN_vkCreateSampler vkCreateSampler = (PFN_vkCreateSampler)gdpa(device, "vkCreateSampler");
+  if (!vkCreateSampler) ExitProcess(8);
+  PFN_vkDestroyDescriptorPool vkDestroyDescriptorPool = (PFN_vkDestroyDescriptorPool)gdpa(device, "vkDestroyDescriptorPool");
+  if (!vkDestroyDescriptorPool) ExitProcess(8);
+  PFN_vkDestroyDescriptorSetLayout vkDestroyDescriptorSetLayout = (PFN_vkDestroyDescriptorSetLayout)gdpa(device, "vkDestroyDescriptorSetLayout");
+  if (!vkDestroyDescriptorSetLayout) ExitProcess(8);
+  PFN_vkDestroyDescriptorUpdateTemplate vkDestroyDescriptorUpdateTemplate = (PFN_vkDestroyDescriptorUpdateTemplate)gdpa(device, "vkDestroyDescriptorUpdateTemplate");
+  if (!vkDestroyDescriptorUpdateTemplate) ExitProcess(8);
+  PFN_vkDestroySampler vkDestroySampler = (PFN_vkDestroySampler)gdpa(device, "vkDestroySampler");
+  if (!vkDestroySampler) ExitProcess(8);
+  PFN_vkUpdateDescriptorSetWithTemplate vkUpdateDescriptorSetWithTemplate = (PFN_vkUpdateDescriptorSetWithTemplate)gdpa(device, "vkUpdateDescriptorSetWithTemplate");
+  if (!vkUpdateDescriptorSetWithTemplate) ExitProcess(8);
+  VkSamplerCreateInfo sampler_info = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  VkSampler sampler;
+  VKCHECK(vkCreateSampler(device, &sampler_info, NULL, &sampler));
+  VkDescriptorSetLayoutBinding binding = {.binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER, .descriptorCount = 2, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
+  VkDescriptorSetLayoutCreateInfo descriptor_layout_info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &binding};
+  VkDescriptorSetLayout descriptor_layout;
+  VKCHECK(vkCreateDescriptorSetLayout(device, &descriptor_layout_info, NULL, &descriptor_layout));
+  VkDescriptorPoolSize pool_size = {.type = VK_DESCRIPTOR_TYPE_SAMPLER, .descriptorCount = 2};
+  VkDescriptorPoolCreateInfo descriptor_pool_info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &pool_size};
+  VkDescriptorPool descriptor_pool;
+  VKCHECK(vkCreateDescriptorPool(device, &descriptor_pool_info, NULL, &descriptor_pool));
+  VkDescriptorSetAllocateInfo set_info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = descriptor_pool, .descriptorSetCount = 1, .pSetLayouts = &descriptor_layout};
+  VkDescriptorSet set;
+  VKCHECK(vkAllocateDescriptorSets(device, &set_info, &set));
+  VkDescriptorUpdateTemplateEntry template_entry = {.dstBinding = 0, .descriptorCount = 2, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER, .offset = 0, .stride = sizeof(VkDescriptorImageInfo)};
+  VkDescriptorUpdateTemplateCreateInfo template_info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO, .descriptorUpdateEntryCount = 1, .pDescriptorUpdateEntries = &template_entry, .templateType = VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET, .descriptorSetLayout = descriptor_layout};
+  VkDescriptorUpdateTemplate descriptor_template;
+  VKCHECK(vkCreateDescriptorUpdateTemplate(device, &template_info, NULL, &descriptor_template));
+  VkDescriptorImageInfo image_infos[2] = {{.sampler = sampler}, {.sampler = sampler}};
+  vkUpdateDescriptorSetWithTemplate(device, set, descriptor_template, image_infos);
+  log_line("descriptor-template-two-records", 0);
+  vkDestroyDescriptorUpdateTemplate(device, descriptor_template, NULL);
+  vkDestroyDescriptorPool(device, descriptor_pool, NULL);
+  vkDestroyDescriptorSetLayout(device, descriptor_layout, NULL);
+  vkDestroySampler(device, sampler, NULL);
+#undef VKCHECK
+  PFN_vkCreateCommandPool create_pool = (PFN_vkCreateCommandPool)gdpa(device, "vkCreateCommandPool");
+  VkCommandPoolCreateInfo pool_info = {0}; pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO; pool_info.queueFamilyIndex = family;
+  VkCommandPool pool;
+  CHECK("create-command-pool", create_pool(device, &pool_info, 0, &pool));
+  PFN_vkAllocateCommandBuffers allocate_commands = (PFN_vkAllocateCommandBuffers)gdpa(device, "vkAllocateCommandBuffers");
+  VkCommandBufferAllocateInfo allocate_info = {0}; allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+  allocate_info.commandPool = pool; allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; allocate_info.commandBufferCount = 2;
+  VkCommandBuffer commands[2];
+  CHECK("allocate-commands", allocate_commands(device, &allocate_info, commands));
+  PFN_vkBeginCommandBuffer begin_command = (PFN_vkBeginCommandBuffer)gdpa(device, "vkBeginCommandBuffer");
+  PFN_vkEndCommandBuffer end_command = (PFN_vkEndCommandBuffer)gdpa(device, "vkEndCommandBuffer");
+  VkCommandBufferBeginInfo begin_info = {0}; begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+  CHECK("begin-command", begin_command(commands[0], &begin_info));
+  CHECK("end-command", end_command(commands[0]));
+  PFN_vkQueueSubmit submit_fn = (PFN_vkQueueSubmit)gdpa(device, "vkQueueSubmit");
+  VkSubmitInfo submit = {0}; submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO; submit.commandBufferCount = 1; submit.pCommandBuffers = commands;
+  CHECK("queue-submit", submit_fn(queue, 1, &submit, 0));
+  CHECK("submitted-queue-idle", idle(queue));
+  log_line("VULKAN_WIN32_BRIDGE_OK", 0);
+  ExitProcess(0);
+}

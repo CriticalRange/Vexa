@@ -69,7 +69,11 @@ class RuntimeService : Service() {
     private var workerMessenger: Messenger? = null
     private var workerBound = false
     private var workerBinding = false
-    private var pendingWorkerStart: LaunchRequest? = null
+    private var workerRegistered = false
+    private val launchState = WorkerLaunchState()
+    private val connectionHandler = Handler(Looper.getMainLooper())
+    private var workerEpoch = 0L
+    private var workerConnection: ServiceConnection? = null
     private var pendingSurface: Surface? = null
     private var headlessRenderSurface: HeadlessRenderSurface? = null
     private var presentThread: HandlerThread? = null
@@ -109,6 +113,8 @@ class RuntimeService : Service() {
         override fun handleMessage(msg: Message) {
             when (msg.what) {
                 RuntimeIpc.MSG_WORKER_START_RESULT -> {
+                    if (!launchState.inFlight) return
+                    launchState.completed()
                     val code = msg.data.getInt(RuntimeIpc.KEY_CODE, -999)
                     sendStartResult(code)
                     // FEX state is single-use; release the worker so the next launch gets a fresh process.
@@ -133,64 +139,103 @@ class RuntimeService : Service() {
         }
     }
 
-    private val workerReplyMessenger = Messenger(workerReplyHandler)
-    private val workerConnection = object : ServiceConnection {
+    private var workerReplyMessenger = Messenger(workerReplyHandler)
+    private fun connectionFor(epoch: Long) = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            if (epoch != workerEpoch) return
+            connectionHandler.removeCallbacksAndMessages(null)
             workerMessenger = Messenger(service)
             workerBinding = true
             workerBound = true
+            updateWorkerConnectionState(RuntimeIpc.WORKER_CONNECTED)
             emitLog("INFO", "BOOT", "Runtime worker connected")
             pendingSurface?.let {
                 sendSurfaceToWorker(it)
             }
-            pendingWorkerStart?.let {
+            launchState.takePending()?.let {
                 sendStartToWorker(it)
-                pendingWorkerStart = null
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            workerBinding = false
-            workerBound = false
-            workerMessenger = null
-            emitLog("WARN", "BOOT", "Runtime worker disconnected")
+            if (epoch != workerEpoch) return
+            workerLost("Runtime worker disconnected")
         }
 
         override fun onBindingDied(name: ComponentName?) {
-            workerBinding = false
-            workerBound = false
-            workerMessenger = null
-            emitLog("ERROR", "BOOT", "Runtime worker binding died")
+            if (epoch != workerEpoch) return
+            workerLost("Runtime worker binding died")
         }
+
+        override fun onNullBinding(name: ComponentName?) {
+            if (epoch != workerEpoch) return
+            workerLost("Runtime worker returned a null binding")
+        }
+    }
+
+    private fun workerLost(reason: String) {
+        val hadLaunch = launchState.disconnected()
+        unbindWorkerSafe()
+        updateWorkerConnectionState(RuntimeIpc.WORKER_DISCONNECTED)
+        emitLog("ERROR", "BOOT", reason)
+        // Never replay a request that may already have executed guest code.
+        // Release the dead registration; the next launch binds a fresh worker.
+        if (hadLaunch) sendStartResult(-302)
+        endHeadlessForeground()
     }
 
     private fun bindWorker() {
         if (workerBound || workerBinding) return
+        updateWorkerConnectionState(RuntimeIpc.WORKER_CONNECTING)
+        val epoch = ++workerEpoch
+        val connection = connectionFor(epoch)
+        workerConnection = connection
+        workerReplyMessenger = Messenger(object : Handler(Looper.getMainLooper()) {
+            override fun handleMessage(msg: Message) {
+                if (epoch == workerEpoch) workerReplyHandler.handleMessage(msg)
+            }
+        })
         val intent = Intent(this, RuntimeWorkerService::class.java)
-        // BIND_IMPORTANT lifts the worker to the client's (top-app) importance,
-        // otherwise it sits in /foreground cpuset without the big core.
-        val ok = bindService(
-            intent, workerConnection,
-            BIND_AUTO_CREATE or BIND_IMPORTANT
-        )
+        // BIND_IMPORTANT gives the worker this process's scheduling group, which is
+        // top-app only because GameActivity/HeadlessLaunchActivity also bind
+        // :runtime with BIND_IMPORTANT. Without both hops the worker sits in the
+        // /foreground cpuset without the big core.
+        val ok = runCatching {
+            bindService(intent, connection, BIND_AUTO_CREATE or BIND_IMPORTANT)
+        }.getOrDefault(false)
         workerBinding = ok
+        workerRegistered = ok
+        if (ok) connectionHandler.postDelayed({
+            if (epoch == workerEpoch) workerLost("Runtime worker connection timed out")
+        }, 10_000)
         if (!ok) {
-            emitLog("ERROR", "BOOT", "bindService to RuntimeWorkerService returned false")
+            workerLost("Cannot bind RuntimeWorkerService")
         }
     }
 
     private fun unbindWorkerSafe() {
-        if (!workerBound && !workerBinding) return
-        runCatching { unbindService(workerConnection) }
+        ++workerEpoch // Invalidate queued Binder replies before a replacement can bind.
+        connectionHandler.removeCallbacksAndMessages(null)
+        val connection = workerConnection
+        if (workerRegistered && connection != null) runCatching { unbindService(connection) }
+        workerConnection = null
+        workerRegistered = false
         workerBinding = false
         workerBound = false
         workerMessenger = null
     }
 
     private fun sendStartToWorker(request: LaunchRequest) {
+        if (launchState.inFlight) {
+            emitLog("WARN", "BOOT", "Ignoring duplicate launch while a guest is running")
+            return
+        }
         val target = workerMessenger
         if (target == null) {
-            pendingWorkerStart = request
+            if (!launchState.queue(request)) {
+                emitLog("WARN", "BOOT", "Ignoring duplicate queued launch")
+                return
+            }
             bindWorker()
             emitLog("WARN", "BOOT", "Worker not bound yet, launch queued")
             return
@@ -237,13 +282,14 @@ class RuntimeService : Service() {
             }
         }
 
+        launchState.submitted()
         runCatching { target.send(out) }.onFailure {
-            emitLog("ERROR", "BOOT", "Failed to send start request to worker")
-            sendStartResult(-301)
+            workerLost("Failed to send start request to worker")
         }
     }
 
     private fun sendStopToWorker() {
+        launchState.cancelPending()
         val target = workerMessenger ?: return
         val out = Message.obtain(
             null,
@@ -255,11 +301,27 @@ class RuntimeService : Service() {
     }
 
     private val pendingLogs = ArrayDeque<PendingLog>()
+    private var workerConnectionState = RuntimeIpc.WORKER_CONNECTING
+
+    private fun updateWorkerConnectionState(state: Int) {
+        workerConnectionState = state
+        sendWorkerConnectionState()
+    }
+
+    private fun sendWorkerConnectionState() {
+        val target = clientMessenger ?: return
+        val message = Message.obtain(null, RuntimeIpc.MSG_WORKER_CONNECTION_STATE).apply {
+            data = Bundle().apply { putInt(RuntimeIpc.KEY_WORKER_CONNECTION_STATE, workerConnectionState) }
+        }
+        runCatching { target.send(message) }
+    }
+
     private val incomingHandler = object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
             when (msg.what) {
                 RuntimeIpc.MSG_REGISTER_CLIENT -> {
                     clientMessenger = msg.replyTo
+                    sendWorkerConnectionState()
                     while (pendingLogs.isNotEmpty()) {
                         val l = pendingLogs.removeFirst()
                         emitLog(l.level, l.category, l.message, l.fieldsJson)
@@ -333,6 +395,11 @@ class RuntimeService : Service() {
 
                         """{"format":"$surfaceFormat","width":"$surfaceWidth","height":"$surfaceHeight"}"""
                     )
+                    val replacement = getSurfaceCompat(d)
+                    if (replacement != null) {
+                        pendingSurface?.release()
+                        pendingSurface = replacement
+                    }
                     val current = pendingSurface
                     if (current != null && current.isValid) {
                         sendSurfaceToWorker(current)
@@ -342,7 +409,8 @@ class RuntimeService : Service() {
                             "SURFACE",
                             "Surface change arrived but no valid pending surface"
                         )
-                        // TODO: RuntimeBridge.onRuntimeSurfaceChanged(width, height)
+                        // Detach an invalid producer while waiting for a new UI surface.
+                        sendSurfaceToWorker(null)
                     }
                 }
 

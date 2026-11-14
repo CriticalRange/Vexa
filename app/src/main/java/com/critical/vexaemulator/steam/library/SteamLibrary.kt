@@ -1,4 +1,8 @@
 package com.critical.vexaemulator.steam.library
+
+import com.critical.vexaemulator.state.GameStatuses
+import com.critical.vexaemulator.state.GamePhase
+import com.critical.vexaemulator.state.GameIssue
 import android.content.Context
 import com.critical.vexaemulator.steam.SteamLink
 import com.critical.vexaemulator.steam.SteamUiState
@@ -14,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.TimeoutCancellationException
@@ -42,6 +47,8 @@ data class OnlineGame(
     val installed: Boolean,
     val detailsReady: Boolean = true,
     val genre: String = "",
+    val linuxAvailable: Boolean = false,
+    val windowsAvailable: Boolean = false,
 )
 data class OnlineLibraryState(
     val loading: Boolean = false,
@@ -85,10 +92,12 @@ object SteamLibrary {
     private val catalogMutex = Mutex()
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloads = ConcurrentHashMap<Int, Job>()
+    private val downloadControls = ConcurrentHashMap<Int, DownloadControl>()
     private val names = ConcurrentHashMap<Int, String>()
     private val details = ConcurrentHashMap<Int, KeyValue>()
     private var kind = CatalogKind.Owned
     private var pending = listOf<Int>()
+    private var ownedAccountId: String? = null
     private var ownedIds = setOf<Int>()
     private var ownedGames = listOf<OnlineGame>()
     private var ownedPending = listOf<Int>()
@@ -99,7 +108,23 @@ object SteamLibrary {
     private var storeCanLoadMore = false
     private val _state = MutableStateFlow(OnlineLibraryState())
     val state: StateFlow<OnlineLibraryState> = _state.asStateFlow()
+    private fun updateOwnedAccount(accountId: String?): Boolean {
+        if (ownedAccountId == accountId) return false
+        ownedAccountId = accountId
+        ownedIds = emptySet()
+        ownedGames = emptyList()
+        ownedPending = emptyList()
+        ownedComplete = false
+        storeGames = storeGames.map { it.copy(owned = false, installable = false) }
+        if (kind == CatalogKind.Owned) pending = emptyList()
+        _state.update { state ->
+            state.copy(games = if (kind == CatalogKind.Owned) emptyList() else
+                state.games.map { it.copy(owned = false, installable = false) })
+        }
+        return true
+    }
     suspend fun refresh(context: Context, requested: CatalogKind, force: Boolean = false) = catalogMutex.withLock {
+        val accountChanged = updateOwnedAccount((SteamLink.state.value as? SteamUiState.SignedIn)?.steamId)
         if (!force && requested == CatalogKind.Owned && ownedComplete) {
             kind = CatalogKind.Owned
             _state.update {
@@ -115,7 +140,7 @@ object SteamLibrary {
             }
             return@withLock
         }
-        if (!force && requested == CatalogKind.All && storeGames.isNotEmpty()) {
+        if (!force && !accountChanged && requested == CatalogKind.All && storeGames.isNotEmpty()) {
             kind = CatalogKind.All
             _state.update {
                 it.copy(
@@ -194,6 +219,7 @@ object SteamLibrary {
                     }
                     return@withLock
                 }
+                updateOwnedAccount(session.steamId)
                 if (force || ownedGames.isEmpty()) {
                     _state.update {
                         it.copy(
@@ -222,7 +248,7 @@ object SteamLibrary {
                 _state.update {
                     it.copy(
                         loading = rows.any { row -> !row.detailsReady },
-                        phase = if (rows.any { row -> !row.detailsReady }) "Checking Linux versions..." else "",
+                        phase = if (rows.any { row -> !row.detailsReady }) "Checking downloadable versions..." else "",
                         message = "",
                         games = rows,
                         canLoadMore = false,
@@ -230,7 +256,9 @@ object SteamLibrary {
                         signedOut = false,
                     )
                 }
-                enrichOwned(rows.filter { !it.detailsReady }.map { it.appId }, installed)
+                // Metadata is shared by the list and details activity. Navigation
+                // must not cancel an in-flight query and leave rows checking forever.
+                downloadScope.async { enrichOwned(rows.filter { !it.detailsReady }.map { it.appId }, installed) }.await()
                 rememberOwned()
             }
             Log.i("VexaSteamLibrary", "${requested.name}: ${state.value.games.size} rows in ${System.currentTimeMillis() - started}ms")
@@ -294,48 +322,110 @@ object SteamLibrary {
         }
     }
     @Synchronized
-    fun install(context: Context, appId: Int) {
+    fun install(context: Context, appId: Int, build: SteamBuild = SteamBuild.Linux) {
         if (downloads.containsKey(appId)) return
         val app = context.applicationContext
-        val info = details[appId] ?: return
+        val id = "steam-$appId"
+        fun reject(message: String, signIn: Boolean = false) {
+            GameStatuses.fail(id, GameIssue(message, build.name, signIn))
+        }
+        val info = details[appId] ?: run {
+            reject("Game details are not ready. Refresh the library, then try downloading again.")
+            return
+        }
         val title = names[appId] ?: state.value.games.find { it.appId == appId }?.name ?: "App $appId"
-        val linux = SteamDepotDownloader.linuxDepots(info, appId)
-        if (appId !in ownedIds || linux.isEmpty()) return
+        val selected = SteamDepotDownloader.depotsFor(info, appId, build)
+        if (appId !in ownedIds) {
+            reject("This Steam account does not own the game. Check the signed-in account.", true)
+            return
+        }
+        if (selected.isEmpty()) {
+            reject("No ${build.title} download is available. Choose another version if offered.")
+            return
+        }
         if (state.value.games.find { it.appId == appId }?.installed == true) return
-        val accountId = SteamLink.connectedClient()?.steamID?.convertToUInt64() ?: return
+        val accountId = SteamLink.connectedClient()?.steamID?.convertToUInt64() ?: run {
+            reject("Steam is disconnected. Sign in, then retry the download.", true)
+            return
+        }
+        if (ownedAccountId != accountId.toString()) {
+            reject("The Steam account changed. Refresh your library before downloading.", true)
+            return
+        }
+        GameStatuses.set(id, GamePhase.Queued)
         _state.update { it.copy(downloads = it.downloads + (appId to DepotProgress(-1f, "Queued"))) }
+        val control = DownloadControl()
+        downloadControls[appId] = control
         val job = downloadScope.launch(start = CoroutineStart.LAZY) {
             try {
                 mutex.withLock {
+                    control.awaitRunning()
+                    GameStatuses.set(id, GamePhase.Downloading)
                     _state.update { it.copy(downloads = it.downloads + (appId to DepotProgress(-1f, "Connecting..."))) }
                     withTimeout(45_000) { SteamLink.ensureOnline(app) }
                     val client = SteamLink.connectedClient() ?: error("Steam is offline. Reconnect and try again.")
                     check(client.steamID?.convertToUInt64() == accountId) { "Steam account changed. Start the download again." }
                     _state.update { it.copy(downloads = it.downloads + (appId to DepotProgress(-1f, "Checking download licenses..."))) }
                     val allowedDepots = loadDepotEntitlements()
-                    SteamDepotDownloader.download(app, client, appId, title, info, allowedDepots) { progress ->
-                        _state.update { it.copy(downloads = it.downloads + (appId to progress)) }
+                    SteamDepotDownloader.download(app, client, appId, title, info, allowedDepots, build, control) { progress ->
+                        GameStatuses.set(id, if (control.isPaused) GamePhase.Paused else GamePhase.Downloading)
+                        _state.update { it.copy(downloads = it.downloads + (appId to progress.copy(paused = control.isPaused))) }
                     }
-                    _state.update { state -> state.copy(games = state.games.map { if (it.appId == appId) it.copy(installed = true) else it }) }
+                    catalogMutex.withLock {
+                        fun markInstalled(games: List<OnlineGame>) = games.map {
+                            if (it.appId == appId) it.copy(installed = true) else it
+                        }
+                        ownedGames = markInstalled(ownedGames)
+                        storeGames = markInstalled(storeGames)
+                        _state.update { it.copy(games = markInstalled(it.games)) }
+                    }
+                    GameStatuses.clear(id)
                 }
             } catch (error: TimeoutCancellationException) {
-                _state.update { it.copy(message = "Download timed out. Check the connection and try again.") }
-            } catch (error: CancellationException) { throw error
+                reject("The download timed out. Check your connection, then retry; verified files can be reused.")
+            } catch (error: CancellationException) {
+                Log.e("VexaSteamLibrary", "Download interrupted app=$appId userCancelled=${control.isCancelled}", error)
+                if (control.isCancelled) GameStatuses.set(id, GamePhase.Cancelled)
+                else reject("Steam interrupted the download. Reconnect and retry; verified files can be reused.")
+                throw error
             } catch (error: LinkageError) {
                 Log.e("VexaSteamLibrary", "Download codec could not load", error)
-                _state.update { it.copy(message = "The download decoder could not load. Update VEXA and retry.") }
+                reject("VEXA could not open the downloaded data. Update VEXA, then retry.")
             } catch (error: Exception) {
                 android.util.Log.e("VexaSteamLibrary", "Download failed", error)
-                _state.update { it.copy(message = publicText(error)) }
+                reject("The download could not finish. Check your connection and free storage, then retry. Open logs for technical details.")
             } finally {
                 downloads.remove(appId)
+                downloadControls.remove(appId)
                 _state.update { it.copy(downloads = it.downloads - appId) }
             }
         }
         downloads[appId] = job
         job.start()
     }
-    fun cancelInstall(appId: Int) { downloads[appId]?.cancel() }
+    suspend fun retryInstall(context: Context, appId: Int, build: SteamBuild) {
+        // Refresh the currently selected catalog, rather than changing All to Owned
+        // behind the launcher when retrying from the details activity.
+        refresh(context, kind, force = true)
+        install(context, appId, build)
+    }
+    @Synchronized
+    fun toggleDownloadPause(appId: Int) {
+        val control = downloadControls[appId] ?: return
+        val paused = control.toggle()
+        GameStatuses.set("steam-$appId", if (paused) GamePhase.Paused else GamePhase.Downloading)
+        _state.update { state ->
+            val progress = state.downloads[appId] ?: return@update state
+            state.copy(downloads = state.downloads + (appId to progress.copy(paused = paused, bytesPerSecond = 0)))
+        }
+    }
+    fun cancelInstall(appId: Int) {
+        downloads[appId]?.let {
+            GameStatuses.set("steam-$appId", GamePhase.Cancelled)
+            downloadControls[appId]?.cancel()
+            it.cancel()
+        }
+    }
     private suspend fun loadDepotEntitlements(): Set<Int> {
         val packages = SteamLink.licenses().groupBy { it.packageID }.mapNotNull { (id, licenses) ->
             if (id <= 0) null else PICSRequest(id, licenses.firstOrNull { it.accessToken != 0L }?.accessToken ?: 0L)
@@ -372,7 +462,7 @@ object SteamLibrary {
         val visible = state.value.games
         enrichOwned(visible.filter { !it.detailsReady }.map { it.appId }, visible.filter { it.installed }.map { it.appId }.toSet())
     }
-    /** Full app info is large, so Linux checks go out in batches and the list updates after each one. */
+    /** Full app info is large, so depot checks go out in batches and the list updates after each one. */
     private suspend fun enrichOwned(appIds: List<Int>, installed: Set<Int>) {
         val missing = appIds.filter { details[it] == null }
         for (chunk in missing.chunked(100)) {
@@ -394,13 +484,16 @@ object SteamLibrary {
         val name = info["common"]["name"].asString().orEmpty().ifBlank { "App $appId" }
         val owned = appId in ownedIds
         val linux = SteamDepotDownloader.linuxDepots(info, appId)
+        val windows = SteamDepotDownloader.windowsDepots(info, appId)
         return OnlineGame(
             appId = appId,
             name = name,
             owned = owned,
-            installable = owned && linux.isNotEmpty(),
+            installable = owned && (linux.isNotEmpty() || windows.isNotEmpty()),
             installed = appId in installed,
             genre = genreLabel(info),
+            linuxAvailable = linux.isNotEmpty(),
+            windowsAvailable = windows.isNotEmpty(),
         )
     }
     private suspend fun loadOwnedAppIds(): Set<Int> {

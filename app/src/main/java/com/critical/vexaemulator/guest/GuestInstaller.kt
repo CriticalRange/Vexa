@@ -8,6 +8,7 @@ import com.critical.vexaemulator.logging.VexaLogger
 import com.critical.vexaemulator.runtime.LaunchRequest
 import com.critical.vexaemulator.steam.SteamworksHost
 import java.io.File
+import java.io.RandomAccessFile
 
 object GuestInstaller {
     private const val RUNTIME_STAMP = "vexa-graphics-1"
@@ -16,6 +17,11 @@ object GuestInstaller {
         val root = context.filesDir
         ensureRuntime(context, root)
         val guestDir = File(root, "guests/${program.id}").apply { mkdirs() }
+        val workDir = File(guestDir, program.workingDirectory.replace('\\', '/')).canonicalFile
+        require(workDir == guestDir.canonicalFile || workDir.path.startsWith(guestDir.canonicalPath + File.separator)) {
+            "Working directory is outside the guest folder"
+        }
+        require(workDir.isDirectory) { "Working directory not found: $workDir" }
         val executable = File(guestDir, program.fileName)
         if (program.preinstalled) {
             if (!executable.isFile) {
@@ -80,7 +86,7 @@ object GuestInstaller {
             "VEXA_ROOTFS=${rootfs.absolutePath}",
             "VEXA_THUNK_HOST=${thunkHost.absolutePath}",
             "VEXA_THUNK_GUEST=${thunkGuest.absolutePath}",
-            "VEXA_WORKDIR=${guestDir.absolutePath}",
+            "VEXA_WORKDIR=${workDir.absolutePath}",
             "VEXA_ARTIFACTS=${artifacts.absolutePath}",
         )
         val launchEnv = withRuntimeDir(rootfs, baseEnv) +
@@ -91,7 +97,7 @@ object GuestInstaller {
             rootfsPath = rootfs.absolutePath,
             thunkHostPath = thunkHost.absolutePath,
             thunkGuestPath = thunkGuest.absolutePath,
-            workingDirectory = guestDir.absolutePath,
+            workingDirectory = workDir.absolutePath,
             artifactDirectory = artifacts.absolutePath,
             launchArgs = program.args,
             launchEnv = launchEnv,
@@ -152,12 +158,72 @@ object GuestInstaller {
         // Install launch support independently of the graphics content stamp.
         // Prefixes and user-supplied Proton distributions are never restaged here.
         val session = File(selected, "opt/vexa/proton_session.py")
+        // Install both guest ABIs into loader search directories. LD_PRELOAD uses
+        // the soname so Wine's 32-bit children never inherit a 64-bit ELF path.
+        for ((arch, multiarch) in listOf("x86_64" to "x86_64-linux-gnu", "i386" to "i386-linux-gnu")) {
+            for (helper in listOf("glxonce", "netif")) {
+                val library = File(selected, "usr/lib/$multiarch/libvexa_$helper.so")
+                val bytes = context.assets.open("compat/$helper/$arch/libvexa_$helper.so").use { it.readBytes() }
+                if (!library.isFile || !library.readBytes().contentEquals(bytes)) {
+                    library.parentFile?.mkdirs()
+                    library.writeBytes(bytes)
+                    library.setReadable(true, false)
+                }
+            }
+        }
+        // Wine uses the same ALSA/OpenAL bridge as native Linux games. Refresh
+        // the separate Proton rootfs too, without restaging prefixes or Wine.
+        for (multiarch in listOf("x86_64-linux-gnu", "i386-linux-gnu")) {
+            val audio = File(selected, "usr/lib/$multiarch/libasound.so.2").canonicalFile
+            require(audio.path.startsWith(selected.path + File.separator)) { "ALSA bridge path must remain inside rootfs" }
+            val audioBytes = context.assets.open("runtime/rootfs/usr/lib/$multiarch/libasound.so.2").use { it.readBytes() }
+            if (!audio.isFile || !audio.readBytes().contentEquals(audioBytes)) {
+                audio.parentFile?.mkdirs()
+                audio.writeBytes(audioBytes)
+                audio.setReadable(true, false)
+            }
+        }
         val sessionBytes = context.assets.open("compat/proton_session.py").use { it.readBytes() }
         if (!session.isFile || !session.readBytes().contentEquals(sessionBytes)) {
             session.parentFile?.mkdirs()
             session.writeBytes(sessionBytes)
             session.setReadable(true, false)
         }
+    }
+
+    /** Refresh the validated PE32 graphics pair without changing the user's Proton distribution. */
+    @Synchronized
+    fun ensureGameGraphics(context: Context, appId: String, executable: File) {
+        if (appId != "203160" || !executable.name.equals("TombRaider.exe", ignoreCase = true)) return
+        val game = executable.canonicalFile
+        val guests = File(context.filesDir, "guests").canonicalFile
+        require(game.path.startsWith(guests.path + File.separator)) { "Game graphics must remain app-private" }
+        val pe32 = RandomAccessFile(game, "r").use { input ->
+            if (input.length() < 64) return@use false
+            input.seek(60)
+            val offset = Integer.reverseBytes(input.readInt()).toLong() and 0xffffffffL
+            if (offset < 64 || offset > input.length() - 26) return@use false
+            input.seek(offset)
+            input.readInt() == 0x50450000 && java.lang.Short.reverseBytes(input.readShort()).toInt() == 0x14c
+        }
+        if (!pe32) return
+        val directory = game.parentFile ?: return
+        val backup = File(context.filesDir, "compatdata/$appId/graphics-before-vexa").apply { mkdirs() }
+        for (name in listOf("d3d11.dll", "dxgi.dll")) {
+            val target = File(directory, name).canonicalFile
+            require(target.parentFile == directory) { "Graphics DLL must remain beside the game" }
+            val bytes = context.assets.open("compat/dxvk/i386/$name").use { it.readBytes() }
+            if (target.isFile && target.readBytes().contentEquals(bytes)) continue
+            val original = File(backup, name)
+            if (target.isFile && !original.exists()) target.copyTo(original)
+            val temporary = File(directory, ".$name.vexa-tmp")
+            temporary.writeBytes(bytes)
+            Os.rename(temporary.path, target.path)
+            target.setReadable(true, false)
+        }
+        File(directory, ".vexa-dxvk.json").writeBytes(
+            context.assets.open("compat/dxvk/provenance.json").use { it.readBytes() },
+        )
     }
 
     @Synchronized

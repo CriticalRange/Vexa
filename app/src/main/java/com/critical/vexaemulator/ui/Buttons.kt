@@ -59,7 +59,7 @@ fun VexaButton(
             .clip(ButtonShape)
             .background(c.plasma)
             .lightSweep(sweep)
-            .clickable(source, ripple(color = c.onAccent), enabled = enabled) {
+            .clickable(source, ripple(color = c.onAccent), enabled = enabled, role = Role.Button) {
                 sweep++
                 haptics.confirm()
                 onClick()
@@ -97,17 +97,17 @@ private fun BaseButton(
     val source = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .height(height)
+            .heightIn(min = maxOf(height, 48.dp))
             .pressScale(source)
             .clip(shape)
             .background(background)
             .border(1.dp, border, shape)
-            .clickable(source, ripple(color = rippleColor), enabled = enabled) {
+            .clickable(source, ripple(color = rippleColor), enabled = enabled, role = Role.Button) {
                 haptics.tap()
                 onClick()
             }
             .alpha(if (enabled) 1f else 0.45f)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) { content() }
 }
@@ -155,7 +155,7 @@ fun GhostButton(
         border = if (active) c.plasma.copy(alpha = 0.6f) else c.hairline,
         height = 38.dp, enabled = enabled, shape = RoundedCornerShape(10.dp), rippleColor = c.plasma,
     ) {
-        ButtonLabel(text, if (active) c.plasma else c.textSecondary, icon)
+        ButtonLabel(text, if (active) (if (c.isDark) c.ion else c.plasma) else c.textSecondary, icon)
     }
 }
 
@@ -196,17 +196,18 @@ fun VexaIconButton(
     val haptics = rememberHaptics()
     val source = remember { MutableInteractionSource() }
     val filled = container != c.surface2
-    val described = if (contentDescription == null) {
-        Modifier
-    } else {
-        Modifier.semantics {
-            this.contentDescription = contentDescription
-            role = Role.Button
+    val described = Modifier.semantics {
+        this.contentDescription = contentDescription ?: when (glyph) {
+            VexaGlyph.ChevronLeft -> "Back"
+            VexaGlyph.Plus -> "Add"
+            VexaGlyph.Bug -> "Diagnostics"
+            else -> glyph.name
         }
+        role = Role.Button
     }
     Box(
         modifier = modifier
-            .size(size)
+            .size(maxOf(size, 48.dp))
             .pressScale(source, 0.92f)
             .clip(SmallShape)
             .background(container)

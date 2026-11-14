@@ -1,0 +1,47 @@
+{
+  "source": "../dxvk",
+  "commit": "c3dd74be6baec53786d4e064a572185b70347a17",
+  "dirty": true,
+  "sourceFilesSha256": {
+    "meson.build": "afbf1fc8b905aa0a53a97bbf1e30166900b3eaab2722ec6acabf68ab9c09eb6c",
+    "src/d3d9/d3d9_common_texture.cpp": "8a55ba4e48cb7aaa0c099355e5e38cc47a0be7d7f0997282a2fb1efe9d5bebcf",
+    "src/d3d9/d3d9_device.cpp": "7072a5db5ff65239309cfca6ab5a4bafdbd55b291b3273a3ba6279bc3f2854f8",
+    "src/d3d9/d3d9_fixed_function.cpp": "42bda22e5d8c9a0b2c8edc1000d3db6f165b9444d432ef2e5eaed85cf5710321",
+    "src/dxbc/dxbc_compiler.cpp": "d53b7184af123115c576581713c87f4792eb6a413345b83a7fbc5b6ad264f1cc",
+    "src/dxbc/dxbc_compiler.h": "3e88f91fb8e57ca2faf264174cec779d3aa1d4e5bebd5b5c31ab389731d437a6",
+    "src/dxgi/dxgi_format.cpp": "e2027b929432c4a72052ace1c9dd585c191822a20e550750adc812285a6f4a49",
+    "src/dxso/dxso_compiler.cpp": "87f06ce6623ab5acd2b104858b8cb8990ecc348b9170b1bc77af35c3c32556d5",
+    "src/dxvk/bcdec.h": "ccd9a989f4bf25a080603f066ba1e232ea0ea9c7c4b2d580ec789cead7cfd2e6",
+    "src/dxvk/dxvk_bc.cpp": "966bf44d38946a0c3956d2f2313ee10f498af3c7068e181c8ff66de29ca3563d",
+    "src/dxvk/dxvk_bc.h": "457a857ffb1e7a0f894e30aa0d4b7124c82a5b207f68755933d622f1fe365a1d",
+    "src/dxvk/dxvk_cmdlist.cpp": "877685556da02a95bed21f888c718e205cdb24f9a0cfcb8f51a198cb4ee1b955",
+    "src/dxvk/dxvk_context.cpp": "607b0819d7118d483ddf00169ed303cae35cdb74d749c8acdd41a5d0641627d9",
+    "src/dxvk/dxvk_context.h": "2873f3ceae23ef2f857817f6fccf20a8d374060046fac4084f41152b9dd8b821",
+    "src/dxvk/dxvk_device.cpp": "43409865750c8aaab5f06750fc95d45c51a25cba0ad75fa8ed7645bce0de5485",
+    "src/dxvk/dxvk_device.h": "d2500175048ad430086f6948453a6690b6e1133c2e2af7f99a8a2b0fce32fbcc",
+    "src/dxvk/dxvk_device_info.cpp": "713e53191ac21ae54bb4649b3c1a3ea0bb35c6434d31a55880db6d8dcf7c499f",
+    "src/dxvk/dxvk_memory.cpp": "b32f1435af91688a0a1d115ebcf96f6117b6dd353eb41f1024472ea4987dd2dc",
+    "src/dxvk/dxvk_meta_copy.cpp": "e0dc2e4760c61654307cf37d659879e081629178052d6a610ef504657a2ec0bc",
+    "src/dxvk/dxvk_meta_copy.h": "89550aefa5e732df8c841193fded31d3d7825cc85588436d0a24f6dd212c12bb",
+    "src/dxvk/dxvk_pipemanager.cpp": "1d3073bb70ce073f3bf3586e57c32726d381301dbc3e557d87d561892b99a581",
+    "src/dxvk/dxvk_unbound.cpp": "18e46128ba187e3913eb7628d83722ab16fa9af474a6dc5ba25416c97c882a2a",
+    "src/dxvk/dxvk_unbound.h": "43611e9d040e63d4c5049dbb588c68c0dff06f9f46d72478b82d7e4221fa9c26",
+    "src/dxvk/meson.build": "c58a89ee57df1dd28f98bbc8d4d40c205aebb95098546c1db2c8181c8a7adfeb",
+    "src/dxvk/shaders/dxvk_bc_decode.glsl": "5068177f0fdd4b4208e46733bce685149d213589afb76be8d60f6c9736c52e42",
+    "src/dxvk/shaders/dxvk_bc_decode_2d.comp": "122b4ab222ad55072fe22264b83603403c8998261f397c88aa3846aba88dd124",
+    "src/dxvk/shaders/dxvk_bc_decode_3d.comp": "6d7cf0ded4153b22bb7f999d7f43faf98e71b8dc61bb41b5a855a391e67803d2",
+    "src/spirv/spirv_clip.h": "2d730095aa8dde00390e7a0a5e0482ddb3ac531a085c693dbad63027326399c0",
+    "src/util/config/config.cpp": "7cddf60e863b5db75d310155ef5b78bbd70eed20e30981f416d00ec2ee0d03e5"
+  },
+  "scope": "Tomb Raider PE32, native Vulkan, no renderer substitution",
+  "files": [
+    {
+      "name": "d3d11.dll",
+      "sha256": "3b23a63f9becc3f3121c13827b93abd882b192aa4f0b794b8b86b456f9761741"
+    },
+    {
+      "name": "dxgi.dll",
+      "sha256": "338d1cb52c86343e922225ed2c5e767acea998b56b0cf585938afe1b729b9858"
+    }
+  ]
+}

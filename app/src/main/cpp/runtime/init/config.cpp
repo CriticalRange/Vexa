@@ -20,6 +20,7 @@
 #include "../../logging/crash_signals.h"
 #include "../surface_bridge.h"
 #include "config.h"
+#include "logging.h"
 
 namespace Vexa::Runtime::Init {
     namespace {
@@ -125,6 +126,8 @@ namespace Vexa::Runtime::Init {
                     "@PREFIX_LIB@/libopenal.so.1",
                     "/usr/lib/i386-linux-gnu/libopenal.so",
                     "/usr/lib/i386-linux-gnu/libopenal.so.1",
+                    "/usr/lib/x86_64-linux-gnu/libopenal.so",
+                    "/usr/lib/x86_64-linux-gnu/libopenal.so.1",
                     "/proc/openal.so",
                     "/proc/libopenal.so",
                     "/proc/libopenal.so.1",
@@ -174,6 +177,8 @@ namespace Vexa::Runtime::Init {
                     "@PREFIX_LIB@/libvulkan.so.1",
                     "/usr/lib/i386-linux-gnu/libvulkan.so",
                     "/usr/lib/i386-linux-gnu/libvulkan.so.1",
+                    "/usr/lib/x86_64-linux-gnu/libvulkan.so",
+                    "/usr/lib/x86_64-linux-gnu/libvulkan.so.1",
                     "/proc/libvulkan.so",
                     "/proc/libvulkan.so.1",
             };
@@ -237,11 +242,15 @@ namespace Vexa::Runtime::Init {
 
         std::string BuildAppTHunkConfigJson(const Vexa::Common::Paths &paths, bool is64, bool externalDisplay, bool x11Vulkan) {
             if (externalDisplay) {
-                // The Android thunks consume the current process's Surface.
-                // A separate real-X11 session must use its guest display/ICD
-                // libraries instead of being redirected back to that Surface.
+                // External X11 uses the Android GL thunks with an offscreen X11 present path.
                 const auto vulkan = x11Vulkan ? ThunkGuestPresent(paths, "libvulkan-guest.so", is64) : 0;
-                return "{\"ThunksDB\":{\"SDL3\":0,\"SDL3_image\":0,\"SDL2\":0,\"openal\":0,\"GL\":0,\"EGL\":0,\"GLESv2\":0,\"Vulkan\":" + std::to_string(vulkan) + "}}\n";
+                const auto openal = ThunkGuestPresent(paths, "libopenal-guest.so", is64);
+                const auto gl = ThunkGuestPresent(paths, "libGL-guest.so", is64);
+                const auto egl = ThunkGuestPresent(paths, "libEGL-guest.so", is64);
+                const auto gles = ThunkGuestPresent(paths, "libGLESv2-guest.so", is64);
+                return "{\"ThunksDB\":{\"SDL3\":0,\"SDL3_image\":0,\"SDL2\":0,\"openal\":" +
+                       std::to_string(openal) + ",\"GL\":" + std::to_string(gl) + ",\"EGL\":" + std::to_string(egl) +
+                       ",\"GLESv2\":" + std::to_string(gles) + ",\"Vulkan\":" + std::to_string(vulkan) + "}}\n";
             }
             std::ostringstream json;
             json << "{\n"
@@ -339,11 +348,13 @@ namespace Vexa::Runtime::Init {
         bool compatibilitySession = false;
         bool externalDisplay = false;
         bool x11Vulkan = false;
+        bool needsSeccomp = paths.seccompFd >= 0;
         for (const auto &entry : launchEnv) {
             if (entry == "VEXA_REAL_X11=1") compatibilitySession = true;
             if (std::string_view(entry).starts_with("VEXA_COMPAT_SESSION=")) compatibilitySession = true;
             if (entry == "VEXA_PROTON_DISPLAY_BACKEND=external-x11") externalDisplay = true;
             if (entry == "VEXA_X11_VULKAN=1") x11Vulkan = true;
+            if (entry == "FEX_NEEDSSECCOMP=1") needsSeccomp = true;
         }
         if (!WriteTextFile(appCfgPath, BuildAppTHunkConfigJson(paths, is64, compatibilitySession && externalDisplay, x11Vulkan))) {
             VEXA_LOGW(
@@ -359,16 +370,21 @@ namespace Vexa::Runtime::Init {
 
 
 
-        int fd = ::open(stderrPath.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
-        if (fd >= 0) {
-            (void) ::dup2(fd, STDERR_FILENO);
-            ::close(fd);
-        }
-        const std::string stdoutPath = paths.artifactDir + "/guest_stdout.log";
-        int outFd = ::open(stdoutPath.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
-        if (outFd >= 0) {
-            (void) ::dup2(outFd, STDOUT_FILENO);
-            ::close(outFd);
+        // Only the initial launch owns stdio capture. A guest exec inherits
+        // pipes, command-substitution output and explicit file redirections.
+        // Replacing them here silently breaks shell scripts and subprocesses.
+        if (!paths.preserveGuestStdio) {
+            int fd = ::open(stderrPath.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+            if (fd >= 0) {
+                (void) ::dup2(fd, STDERR_FILENO);
+                ::close(fd);
+            }
+            const std::string stdoutPath = paths.artifactDir + "/guest_stdout.log";
+            int outFd = ::open(stdoutPath.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+            if (outFd >= 0) {
+                (void) ::dup2(outFd, STDOUT_FILENO);
+                ::close(outFd);
+            }
         }
         Vexa::Log::OpenCrashLog(paths.artifactDir.c_str());
         FEXCore::Config::Shutdown(); // safe defensive
@@ -382,6 +398,9 @@ namespace Vexa::Runtime::Init {
                 /*envp=*/nullptr, // don't scan raw envp on Android runtime_worker
                                 portableInfo);
         FEXCore::Config::ReloadMetaLayer(); // Apply Meta Config Changes
+        if (needsSeccomp) {
+            FEXCore::Config::Set(FEXCore::Config::CONFIG_NEEDSSECCOMP, "1");
+        }
         Vexa_SetGuestRootfs(paths.rootfs.c_str());
         // libxkbcommon logs an error when this directory is missing. vkgears
         // compiles its keymap from a string, so the directory can be empty.
@@ -405,6 +424,7 @@ namespace Vexa::Runtime::Init {
                 ::access("/data/data/com.critical.vexaemulator/files/fex_verbose.flag",
                          F_OK) == 0;
         FEXCore::Config::Set(FEXCore::Config::CONFIG_SILENTLOG, fexVerbose ? "0" : "1");
+        SetSilentLog(FEXCore::Config::Get_SILENTLOG());
         FEXCore::Config::Set(FEXCore::Config::CONFIG_OUTPUTLOG, "stderr");
         const bool silentLogSet = FEXCore::Config::Exists(FEXCore::Config::CONFIG_SILENTLOG);
         const bool outputLogSet = FEXCore::Config::Exists(FEXCore::Config::CONFIG_OUTPUTLOG);

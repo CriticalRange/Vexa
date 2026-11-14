@@ -4,9 +4,13 @@ All dependencies are resolved and ELF classes checked before any asset changes.
 The 32-bit SDL library runs as guest code; Android SDL/audio thunks remain 64-bit.
 """
 import os
+import hashlib
+import json
+import subprocess
 from pathlib import Path
 import shutil
 import struct
+from runtime_copy import copy_payload
 
 ROOT = Path(__file__).resolve().parent
 VEXA = ROOT.parent.parent
@@ -82,17 +86,46 @@ def payloads():
 
     for name in seeds:
         add(name)
+    vdso = BUILD / 'Guest_32/libVDSO-guest.so'
+    if elf(vdso)[1] != (1, 3):
+        raise ValueError('The i386 vDSO must be ELF32 i386')
     guest = BUILD / 'Guest_32/libGL-guest.so'
     for name in needed(guest):
+        add(name)
+    vulkan_guest = BUILD / 'Guest_32/libvulkan-guest.so'
+    vulkan_host = BUILD / 'HostLibs_32/libvulkan-host.so'
+    if elf(vulkan_guest)[1] != (1, 3) or elf(vulkan_host)[1] != (2, 183):
+        raise ValueError('The i386 Vulkan pair must be ELF32 i386 / ELF64 AArch64')
+    for name in needed(vulkan_guest):
         add(name)
     host = BUILD / 'HostLibs_32/libGL-host.so'
     if elf(host)[1] != (2, 183):
         raise ValueError('The i386 host thunk must be ELF64 AArch64')
     result = [(source, f'rootfs/usr/lib/i386-linux-gnu/{name}') for name, source in resolved.items()]
     result += [(resolved['ld-linux.so.2'], 'rootfs/lib/ld-linux.so.2'),
+               (vdso, 'thunks/guest_32/libVDSO-guest.so'),
                (guest, 'thunks/guest_32/libGL-guest.so'),
-               (host, 'thunks/host_32/libGL-host.so')]
+               (host, 'thunks/host_32/libGL-host.so'),
+               (vulkan_guest, 'thunks/guest_32/libvulkan-guest.so'),
+               (vulkan_host, 'thunks/host_32/libvulkan-host.so')]
     return result
+
+
+def write_vulkan_audit(build=BUILD):
+    pairs = [('Guest_32/libvulkan-guest.so', 'guest_32/libvulkan-guest.so'),
+             ('HostLibs_32/libvulkan-host.so', 'host_32/libvulkan-host.so')]
+    records = []
+    for source, target in pairs:
+        source_hash = hashlib.sha256((build / source).read_bytes()).hexdigest()
+        staged_hash = hashlib.sha256((RUNTIME / 'thunks' / target).read_bytes()).hexdigest()
+        if source_hash != staged_hash:
+            raise ValueError(f'Vulkan payload changed while staging: {target}')
+        records.append({'file': target, 'sha256': staged_hash})
+    fex = build.parent
+    report = {'fexRevision': subprocess.check_output(['git', '-C', str(fex), 'rev-parse', 'HEAD'], text=True).strip(),
+              'fexWorkingTreeDirty': bool(subprocess.check_output(['git', '-C', str(fex), 'status', '--porcelain'], text=True)),
+              'files': records}
+    (RUNTIME / 'vulkan32-runtime-audit.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
 
 
 def stage():
@@ -100,7 +133,8 @@ def stage():
     for source, relative in files:
         destination = RUNTIME / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
+        copy_payload(source, destination)
+    write_vulkan_audit()
     print(f'I386_RUNTIME_READY: {len(files)} validated files', flush=True)
 
 

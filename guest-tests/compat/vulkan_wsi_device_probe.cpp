@@ -1,6 +1,8 @@
 // Actual Android ICD + Termux:X11 integration. Link with the production WSI and
 // connection sources; run as the app UID while a headless X server is active.
 #include <vulkan/vulkan.h>
+#include <algorithm>
+#include <cstdlib>
 #include <cassert>
 #include <cstdio>
 #include <thread>
@@ -44,7 +46,7 @@ int main(int argc, char **argv) {
   CHECK(reinterpret_cast<Surface>(Vexa_X11VulkanGetProcAddr("VexaCreateX11Surface"))(instance, window, &surface));
   VkSwapchainCreateInfoKHR create{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
   create.surface = surface; create.minImageCount = 2;
-  create.imageFormat = VK_FORMAT_R8G8B8A8_UNORM; create.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+  create.imageFormat = getenv("VEXA_PROBE_SRGB") ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM; create.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
   create.imageExtent = {640, 480}; create.imageArrayLayers = 1;
   create.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
   create.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE; create.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
@@ -70,6 +72,7 @@ int main(int argc, char **argv) {
     vkCmdPipelineBarrier(commands[n], VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &barrier);
     VkClearColorValue color{{0.1f, 0.65f, 0.25f, 1.0f}};
+    if (getenv("VEXA_PROBE_RED")) color = {{1.0f, 0.0f, 0.0f, 1.0f}};
     vkCmdClearColorImage(commands[n], images[n], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &barrier.subresourceRange);
     barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
@@ -85,7 +88,8 @@ int main(int argc, char **argv) {
     VkFenceCreateInfo unsignaled{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     CHECK(vkCreateFence(device, &unsignaled, nullptr, &acquireCompleted[n]));
   }
-  for (unsigned frame = 0; frame < 120; ++frame) {
+  const unsigned frames = getenv("VEXA_PROBE_FRAMES") ? std::max(1, atoi(getenv("VEXA_PROBE_FRAMES"))) : 120;
+  for (unsigned frame = 0; frame < frames; ++frame) {
     const auto slot = frame % 2;
     CHECK(vkWaitForFences(device, 1, &rendered[slot], VK_TRUE, UINT64_MAX));
     CHECK(vkResetFences(device, 1, &rendered[slot]));
@@ -109,7 +113,7 @@ int main(int argc, char **argv) {
   CHECK(vkWaitForFences(device, 2, rendered, VK_TRUE, UINT64_MAX));
   for (auto fence : acquireCompleted) vkDestroyFence(device, fence, nullptr);
   BRIDGE(vkDestroySwapchainKHR)(device, chain, nullptr);
-  puts("PASS actual Mali ICD: 120 two-image Acquire semaphore+fence/render/async Present cycles; caller fences destroyed before swapchain"); fflush(stdout);
+  printf("PASS actual Mali ICD: %u two-image Acquire semaphore+fence/render/async Present cycles; caller fences destroyed before swapchain\n", frames); fflush(stdout);
   std::this_thread::sleep_for(std::chrono::seconds(3));
   for (auto semaphore : done) vkDestroySemaphore(device, semaphore, nullptr);
   for (unsigned n = 0; n < 2; ++n) { vkDestroySemaphore(device, acquired[n], nullptr); vkDestroyFence(device, rendered[n], nullptr); }

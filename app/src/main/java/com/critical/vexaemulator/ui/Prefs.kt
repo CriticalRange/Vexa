@@ -21,8 +21,6 @@ object VexaPrefs {
         private set
     var haptics by mutableStateOf(true)
         private set
-    var separateWindow by mutableStateOf(false)
-        private set
     var vulkan by mutableStateOf(false)
         private set
     var padOverlay by mutableStateOf(false)
@@ -30,6 +28,8 @@ object VexaPrefs {
     var stretchFullscreen by mutableStateOf(true)
         private set
     var uncappedFps by mutableStateOf(false)
+        private set
+    var detailedDxvkHud by mutableStateOf(false)
         private set
     var lastProgram by mutableStateOf<String?>(null)
         private set
@@ -43,10 +43,10 @@ object VexaPrefs {
         themeMode = runCatching { ThemeMode.valueOf(prefs.getString(KEY_THEME, null)!!) }
             .getOrDefault(ThemeMode.Dark)
         haptics = prefs.getBoolean(KEY_HAPTICS, true)
-        separateWindow = prefs.getBoolean(KEY_SEPARATE_WINDOW, false)
         vulkan = prefs.getBoolean(KEY_VULKAN, false)
         padOverlay = prefs.getBoolean(KEY_PAD_OVERLAY, false)
         uncappedFps = prefs.getBoolean(KEY_UNCAPPED_FPS, false)
+        detailedDxvkHud = prefs.getBoolean(KEY_DXVK_HUD, false)
         stretchFullscreen = prefs.getBoolean(KEY_STRETCH, true)
         lastProgram = prefs.getString(KEY_LAST_PROGRAM, null)
         libraryColumns = prefs.getInt(KEY_LIBRARY_COLUMNS, 1).coerceIn(1, 3)
@@ -61,11 +61,6 @@ object VexaPrefs {
     fun updateHaptics(enabled: Boolean) {
         haptics = enabled
         sp?.edit { putBoolean(KEY_HAPTICS, enabled) }
-    }
-
-    fun updateSeparateWindow(enabled: Boolean) {
-        separateWindow = enabled
-        sp?.edit { putBoolean(KEY_SEPARATE_WINDOW, enabled) }
     }
 
     fun updateVulkan(enabled: Boolean) {
@@ -88,6 +83,11 @@ object VexaPrefs {
         sp?.edit { putBoolean(KEY_UNCAPPED_FPS, enabled) }
     }
 
+    fun updateDetailedDxvkHud(enabled: Boolean) {
+        detailedDxvkHud = enabled
+        sp?.edit { putBoolean(KEY_DXVK_HUD, enabled) }
+    }
+
     fun updateLastProgram(id: String) {
         lastProgram = id
         sp?.edit { putString(KEY_LAST_PROGRAM, id) }
@@ -102,6 +102,8 @@ object VexaPrefs {
     fun vulkanFor(programId: String): Boolean = gameBool(programId, "vulkan", vulkan)
     fun padFor(programId: String): Boolean = gameBool(programId, "pad", padOverlay)
     fun uncappedFor(programId: String): Boolean = gameBool(programId, "fps", uncappedFps)
+    fun detailedDxvkHudFor(programId: String): Boolean = gameBool(programId, "dxvk_hud", detailedDxvkHud)
+    fun updateDetailedDxvkHudFor(programId: String, enabled: Boolean) = putGameBool(programId, "dxvk_hud", enabled)
     fun stretchFor(programId: String): Boolean = gameBool(programId, "stretch", stretchFullscreen)
 
     fun updateVulkanFor(programId: String, enabled: Boolean) = putGameBool(programId, "vulkan", enabled)
@@ -133,11 +135,11 @@ object VexaPrefs {
     private const val KEY_CLOUD_CHOICE_PREFIX = "cloud_choice_"
     private const val KEY_THEME = "theme_mode"
     private const val KEY_HAPTICS = "haptics"
-    private const val KEY_SEPARATE_WINDOW = "separate_window"
     private const val KEY_VULKAN = "vulkan_renderer"
     private const val KEY_PAD_OVERLAY = "pad_overlay"
     private const val KEY_STRETCH = "stretch_fullscreen"
     private const val KEY_UNCAPPED_FPS = "uncapped_fps"
+    private const val KEY_DXVK_HUD = "detailed_dxvk_hud"
     private const val KEY_LAST_PROGRAM = "last_program"
     private const val KEY_LIBRARY_COLUMNS = "library_columns"
 }

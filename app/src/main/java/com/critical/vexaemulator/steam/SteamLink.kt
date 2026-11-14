@@ -40,6 +40,7 @@ import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.security.Security
 import java.util.concurrent.CancellationException
@@ -70,8 +71,32 @@ sealed interface SteamUiState {
 enum class GuardKind { Device, Email, Confirm }
 
 // Account session for the launcher. The refresh token stays in SteamSessionStore.
-// JavaSteam log lines are left without a listener so tokens are not printed.
+// Diagnostics listen only to transport failures, never authentication payloads.
 object SteamLink {
+    // Preserve CM health scores across client replacement; otherwise every
+    // retry selects the same first unreachable server from a fresh directory.
+    private val connectionConfiguration by lazy {
+        `in`.dragonbra.javasteam.steam.steamclient.configuration.SteamConfiguration.create { builder ->
+            builder.withConnectionFactory { configuration, protocols ->
+                if (`in`.dragonbra.javasteam.networking.steam3.ProtocolTypes.WEB_SOCKET in protocols)
+                    AndroidSteamConnection(configuration.httpClient)
+                else `in`.dragonbra.javasteam.networking.steam3.IConnectionFactory.DEFAULT.createConnection(configuration, protocols)
+            }
+        }
+    }
+    private val failedCmEndpoints = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    init {
+        `in`.dragonbra.javasteam.util.log.LogManager.addListener(object : `in`.dragonbra.javasteam.util.log.LogListener {
+            override fun onLog(clazz: Class<*>, message: String?, throwable: Throwable?) = Unit
+            override fun onError(clazz: Class<*>, message: String?, throwable: Throwable?) {
+                // Only transport setup errors, never authentication/RPC payloads.
+                if (clazz.simpleName == "WebSocketConnection" && throwable != null) {
+                    android.util.Log.e("VexaSteamTransport", generateSequence(throwable) { it.cause }
+                        .take(4).joinToString { it.javaClass.simpleName + ": " + it.message })
+                }
+            }
+        })
+    }
     private const val loginId = 0x56455801
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow<SteamUiState>(SteamUiState.SignedOut)
@@ -413,8 +438,28 @@ object SteamLink {
         val client = steamClient ?: error("Steam client is missing")
         val wait = CompletableFuture<Unit>()
         connected = wait
-        client.connect()
-        withTimeout(20_000) { wait.await() }
+        val server = withContext(Dispatchers.IO) {
+            // Mobile/firewall networks commonly permit WSS on 443 while
+            // alternate CM ports fail. Keep Steam's order within that group.
+            connectionConfiguration.serverList.getAllEndPoints().firstOrNull {
+                it.endpoint.port == 443 &&
+                    `in`.dragonbra.javasteam.networking.steam3.ProtocolTypes.WEB_SOCKET in it.protocolTypes &&
+                    it.endpoint.toString() !in failedCmEndpoints
+            } ?: connectionConfiguration.serverList.getNextServerCandidate(connectionConfiguration.protocolTypes)
+        } ?: error("Steam returned no connection servers")
+        android.util.Log.i("VexaSteamLink", "Connecting to CM ${server.endpoint.hostString}:${server.endpoint.port} ${server.protocolTypes}")
+        try {
+            withContext(Dispatchers.IO) { client.connect(server) }
+            withTimeout(20_000) { wait.await() }
+        } catch (error: Exception) {
+            failedCmEndpoints.add(server.endpoint.toString())
+            withContext(Dispatchers.IO) {
+                connectionConfiguration.serverList.tryMark(server.endpoint, server.protocolTypes,
+                    `in`.dragonbra.javasteam.steam.discovery.ServerQuality.BAD)
+                client.disconnect()
+            }
+            throw error
+        }
     }
 
     private fun replaceClient() {
@@ -436,7 +481,7 @@ object SteamLink {
             if (steamClient != null) return
             Class.forName("in.dragonbra.javasteam.util.crypto.CryptoHelper")
             preferAndroidTls()
-            val created = SteamClient()
+            val created = SteamClient(connectionConfiguration)
             val manager = CallbackManager(created)
             val user = created.getHandler(SteamUser::class.java)
                 ?: error("Steam user handler is missing")
@@ -454,6 +499,9 @@ object SteamLink {
             }
             manager.subscribe(DisconnectedCallback::class.java) { event ->
                 if (token != sessionToken.get() || event.isUserInitiated) return@subscribe
+                val failure = IllegalStateException("Steam connection closed before the request completed")
+                connected.completeExceptionally(failure)
+                loggedOn.completeExceptionally(failure)
                 onConnectionDropped()
             }
             manager.subscribe(LoggedOffCallback::class.java) { loggedOff ->
@@ -563,6 +611,9 @@ object SteamLink {
     }
 
     private fun logFailure(error: Throwable) {
+        android.util.Log.e("VexaSteamLink", "Sign-in failure types=" +
+            generateSequence(error) { it.cause }.take(4).joinToString { it.javaClass.simpleName } +
+            " frames=" + error.stackTrace.take(12).joinToString())
         val kind = generateSequence(error) { it.cause }
             .take(4)
             .joinToString(">") { it.javaClass.simpleName }

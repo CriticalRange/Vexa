@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -71,14 +72,27 @@ data class BootStep(val title: String, val detail: String)
 
 private const val ICON_BYTE_CAP = 4L * 1024L * 1024L
 
-fun bootSteps(program: GuestProgram?, surfaceSize: String?, cloudDetail: String? = null): List<BootStep> = listOfNotNull(
-    BootStep("Preparing rootfs", "guest files staged in app storage"),
-    cloudDetail?.let { BootStep("Syncing Steam Cloud", it) },
-    BootStep("Connecting runtime service", ":runtime process bound over Messenger"),
-    BootStep("Waiting for landscape surface", "SurfaceHolder → sensorLandscape"),
-    BootStep("Publishing guest window size", surfaceSize?.let { "/tmp/vexa-window-size ← $it" } ?: "/tmp/vexa-window-size"),
-    BootStep("Starting runtime", "exec ./${program?.fileName ?: "guest"}"),
-)
+fun bootSteps(
+    program: GuestProgram?,
+    surfaceSize: String?,
+    cloudDetail: String? = null,
+    proton: Boolean = false,
+): List<BootStep> =
+    listOfNotNull(
+        BootStep("Preparing game files", "Checking the files needed to launch"),
+        cloudDetail?.let { BootStep("Syncing Steam Cloud", it) },
+        BootStep("Preparing the player", "Connecting to the game session"),
+        BootStep("Preparing the display", "Waiting for the game window"),
+        BootStep(
+            "Setting the game resolution",
+            surfaceSize ?: "Matching the available display area",
+        ),
+        if (proton) {
+            BootStep("Starting the Windows game", program?.title ?: "Opening the game")
+        } else {
+            BootStep("Starting the game", program?.title ?: "Opening the game")
+        },
+    )
 
 /**
  * Boot screen (landscape): scrollable boot checklist on the left, game icon or
@@ -91,15 +105,23 @@ fun GameLoadingOverlay(
     surfaceSize: String?,
     lastMessage: String?,
     cloudDetail: String? = null,
+    proton: Boolean = false,
+    shaderPreparation: String? = null,
+    onSkip: (() -> Unit)? = null,
     onDebug: () -> Unit,
     onClose: () -> Unit,
 ) {
     val c = VexaTheme.colors
-    val steps = bootSteps(program, surfaceSize, cloudDetail)
+    val steps = bootSteps(program, surfaceSize, cloudDetail, proton).toMutableList()
+    // Keep boot-step numbering stable while preparation blocks guest startup.
+    if (shaderPreparation != null && steps.isNotEmpty()) {
+        steps[step.coerceIn(0, steps.lastIndex)] = BootStep("Preparing shaders", shaderPreparation)
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.bgBase),
+            .background(c.bgBase)
+            .safeDrawingPadding(),
     ) {
         ScanlineOverlay(modifier = Modifier.fillMaxSize())
         AmbientOrb(Modifier.fillMaxSize(), center = null, radiusFraction = 0.7f)
@@ -111,9 +133,13 @@ fun GameLoadingOverlay(
             BootChecklist(steps, step, Modifier.weight(1f).fillMaxHeight().staggerIn(1))
             Spacer(Modifier.width(24.dp))
             Column(
-                Modifier.weight(1.15f),
+                Modifier.weight(1.15f).fillMaxHeight().verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                program?.let {
+                    GameStatusLabel(currentGameStatus(it.id, it.steamAppId, ready = false))
+                    Spacer(Modifier.height(8.dp))
+                }
                 BootMark(program, Modifier.staggerIn(0))
                 Spacer(Modifier.height(22.dp))
                 SegmentRing(sizeDp = 56.dp)
@@ -132,6 +158,10 @@ fun GameLoadingOverlay(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                if (onSkip != null) {
+                    Spacer(Modifier.height(18.dp))
+                    GhostButton(text = "Skip Steam sign-in", onClick = onSkip)
+                }
             }
         }
 
@@ -143,6 +173,7 @@ fun GameLoadingOverlay(
                 val (_, typeColor) = p.typeBadge()
                 Row(
                     Modifier
+                        .weight(1f, fill = false)
                         .clip(PillShape)
                         .background(c.glass)
                         .border(1.dp, c.hairline, PillShape)

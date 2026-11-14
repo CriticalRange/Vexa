@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <unistd.h>
 
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Utils/Allocator.h>
+#include <FEXCore/Utils/TypeDefines.h>
 #include <Tools/LinuxEmulation/LinuxSyscalls/LinuxAllocator.h>
 #include <FEXCore/fextl/vector.h>
 #include <FEXCore/fextl/memory.h>
@@ -32,16 +34,20 @@ namespace Vexa::Runtime::Init {
         }
 
         const bool is64 = FEXCore::Config::Get_IS64BIT_MODE();
+        const auto hostPage = sysconf(_SC_PAGESIZE);
+        const size_t pageSize = hostPage > 0
+                ? static_cast<size_t>(hostPage)
+                : FEXCore::Utils::FEX_PAGE_SIZE;
 
         if (is64) {
             g_base48 =
-                    FEXCore::Allocator::Setup48BitAllocatorIfExists();
+                    FEXCore::Allocator::Setup48BitAllocatorIfExists(pageSize);
         } else {
             constexpr uint64_t First64BitAddr = 0x1'0000'0000ULL;
             g_low4gb = FEXCore::Allocator::StealMemoryRegion(First64BitAddr,
                                                              First64BitAddr + First64BitAddr);
 
-            FEXCore::Allocator::SetupHooks();
+            FEXCore::Allocator::SetupHooks(pageSize);
             g_alloc32 = FEX::HLE::Create32BitAllocator();
 
             // Upstream hands the x32 handler a passthrough allocator because
@@ -94,7 +100,8 @@ namespace Vexa::Runtime::Init {
                 "FEX",
                 "Allocator initialized.",
                 Vexa::Log::AddFields({
-                                             Vexa::Log::F("is64", is64)
+                                             Vexa::Log::F("is64", is64),
+                                             Vexa::Log::F("pageSize", pageSize)
                                      }).c_str());
 
         return {

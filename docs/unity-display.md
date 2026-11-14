@@ -1,6 +1,6 @@
 # Unity display initialization without private engine offsets
 
-The runtime now fixes the Linux compatibility interfaces used by Unity's
+The compatibility work described here fixes Linux interfaces used by Unity's
 embedded SDL, rather than calling private Unity functions. This applies to the
 same API path regardless of Unity version or Mono versus IL2CPP. It does not
 promise that every Unity release, rendering backend or shader works on Android.
@@ -56,7 +56,7 @@ haptic/UDEV. `guest-tests/unity-display/run.sh <SDL-install-prefix>` checks:
 These Linux tests use SDL's dummy video driver. They exercise the startup failure,
 not Android EGL, Unity's private SDL fork, or rendered game pixels. FEX GL host
 (arm64 Android), GL guest (x86-64 Linux), X11 and udev shims must also compile.
-No Android device was available for this change. Follow up on Megabonk and Vampire
+No Android device was available for the recorded test. Follow up on Megabonk and Vampire
 Survivors with a fresh process, then test background/resume and another Unity
 generation. Confirm nonempty displays and actual scene output; a successful build
 or desktop-size log alone is insufficient. The existing tested launch-size presets
@@ -66,9 +66,8 @@ remain in place; native-first resolution mutation is intentionally removed.
 
 Build `GL-guest` in FEX's guest build and `GL-host-64` in its Android build, then
 stage **both** `libGL-guest.so` and `libGL-host.so` into `runtime/thunks` together.
-The Gradle `stageSDL3Thunks` task now stages the GL pair as well and validates
-all source files before copying. The shipped pair was built from FEX
-`bd0a2bc18dedd993e22aedb15e5ef20b78329425`.
+Check the current Gradle staging task and record the actual source revision and
+hashes of the staged pair before deploying it.
 Build `scripts/build_x11_fakes.sh libX11.so.6 libudev.so.1`, copy those shims into
 the staged rootfs and APK runtime rootfs, and regenerate `runtime/STAMP`.
 Do not mix old and new thunk interfaces or restore the retired engine-offset patch.

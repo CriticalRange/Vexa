@@ -1,0 +1,67 @@
+--- a/ThunkLibs/libvulkan/Host.cpp
++++ b/ThunkLibs/libvulkan/Host.cpp
+@@ -49,6 +49,21 @@
+ #include <common/X11Manager.h>
+ #endif
+ 
++#if defined(BUILD_ANDROID)
++static void VexaShaderLayerPaths() {
++  static std::once_flag once;
++  std::call_once(once, [] {
++    const char *path = getenv("VEXA_SHADER_LAYER_PATH");
++    if (!path) return;
++    void *lib = dlopen("libgraphicsenv.so", RTLD_NOW | RTLD_LOCAL);
++    if (!lib) return;
++    auto get = reinterpret_cast<void*(*)()>(dlsym(lib, "_ZN7android11GraphicsEnv11getInstanceEv"));
++    auto set = reinterpret_cast<void(*)(void*, void*, const std::string&)>(dlsym(lib, "_ZN7android11GraphicsEnv13setLayerPathsEPNS_21NativeLoaderNamespaceERKNSt3__112basic_stringIcNS3_11char_traitsIcEENS3_9allocatorIcEEEE"));
++    if (get && set) set(get(), nullptr, std::string(path));
++    else fprintf(stderr, "[VEXA][SHADER] Android layer-path API unavailable\n");
++  });
++}
++#endif
+ static bool SetupInstance {};
+ static std::mutex SetupMutex {};
+ 
+@@ -884,6 +899,9 @@
+ }
+ 
+ static VkResult FEXFN_IMPL(vkCreateInstance)(const VkInstanceCreateInfo* a_0, const VkAllocationCallbacks* a_1, guest_layout<VkInstance*> a_2) {
++#if defined(BUILD_ANDROID)
++  VexaShaderLayerPaths();
++#endif
+   const VkInstanceCreateInfo* vk_struct_base = a_0;
+   for (const VkBaseInStructure* vk_struct = reinterpret_cast<const VkBaseInStructure*>(vk_struct_base); vk_struct->pNext;
+        vk_struct = vk_struct->pNext) {
+@@ -924,6 +942,22 @@
+   if(VexaRealX11()){for(const char *name:{"VK_KHR_external_memory_capabilities","VK_KHR_get_physical_device_properties2"})if(std::none_of(filtered_exts.begin(),filtered_exts.end(),[&](const char *e){return strcmp(e,name)==0;}))filtered_exts.push_back(name);}
+   patched.enabledExtensionCount = static_cast<uint32_t>(filtered_exts.size());
+   patched.ppEnabledExtensionNames = filtered_exts.data();
++  std::vector<const char*> cacheLayers;
++  if (patched.enabledLayerCount) cacheLayers.assign(patched.ppEnabledLayerNames, patched.ppEnabledLayerNames + patched.enabledLayerCount);
++  if (std::getenv("VEXA_SHADER_CACHE_DIR")) {
++    uint32_t count = 0;
++    if (LDR_PTR(vkEnumerateInstanceLayerProperties)(&count, nullptr) == VK_SUCCESS) {
++      std::vector<VkLayerProperties> available(count);
++      if (LDR_PTR(vkEnumerateInstanceLayerProperties)(&count, available.data()) == VK_SUCCESS &&
++          std::any_of(available.begin(), available.end(), [](const auto &l) { return !strcmp(l.layerName, "VK_LAYER_fossilize"); })) {
++        cacheLayers.push_back("VK_LAYER_fossilize");
++        const auto status = std::string(getenv("VEXA_SHADER_CACHE_DIR")) + "/layer-enabled.txt";
++        if (FILE *file = fopen(status.c_str(), "w")) { fputs("VK_LAYER_fossilize\n", file); fclose(file); }
++        patched.enabledLayerCount = cacheLayers.size(); patched.ppEnabledLayerNames = cacheLayers.data();
++        fprintf(stderr, "[VEXA][SHADER] Fossilize capture and persistent pipeline cache enabled\n");
++      } else fprintf(stderr, "[VEXA][SHADER] Fossilize layer unavailable\n");
++    }
++  }
+   patched.flags &= ~static_cast<VkInstanceCreateFlags>(VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR);
+   vk_struct_base = &patched;
+ #endif
+@@ -1476,6 +1510,9 @@
+ }
+ 
+ static PFN_vkVoidFunction FEXFN_IMPL(vkGetInstanceProcAddr)(VkInstance a_0, const char* a_1) {
++#if defined(BUILD_ANDROID)
++  VexaShaderLayerPaths();
++#endif
+   // Just return the host facing function pointer
+   // The guest will handle mapping if it exists
+ 

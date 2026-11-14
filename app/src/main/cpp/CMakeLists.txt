@@ -82,6 +82,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${FEX_ROOT}/Source/Tools/LinuxEmulation
     ${FEX_ROOT}/External/fmt/include
     ${FEX_ROOT}/External/robin-map/include
+    ${FEX_ROOT}/External/unordered_dense/include
     ${FEX_BUILD}/include)
 
 add_library(FEXJemallocLibs STATIC IMPORTED)
@@ -109,10 +110,20 @@ set_target_properties(FEXCoreStatic PROPERTIES IMPORTED_LOCATION "${FEX_BUILD}/F
 
 target_compile_features(${CMAKE_PROJECT_NAME} PRIVATE cxx_std_20)
 
+# FEX headers change inline code and class layouts (FileManager, ThreadManager)
+# with ASSERTIONS_ENABLED, so libvexa must match the FEX build it links.
+file(STRINGS "${FEX_BUILD}/CMakeCache.txt" VEXA_FEX_ASSERTIONS_LINE REGEX "^ENABLE_ASSERTIONS:BOOL=")
+if(VEXA_FEX_ASSERTIONS_LINE MATCHES "=(ON|TRUE|1)$")
+    set(VEXA_FEX_ASSERTIONS 1)
+else()
+    set(VEXA_FEX_ASSERTIONS 0)
+endif()
+message(STATUS "libvexa ASSERTIONS_ENABLED=${VEXA_FEX_ASSERTIONS} (from FEX build)")
+
 target_compile_definitions(${CMAKE_PROJECT_NAME}
 PRIVATE
 ARCHITECTURE_arm64=1 # TODO: Implement 32bit if needed later with a check here
-ASSERTIONS_ENABLED=1
+ASSERTIONS_ENABLED=${VEXA_FEX_ASSERTIONS}
 )
 
 # Specifies libraries CMake should link to your target library. You

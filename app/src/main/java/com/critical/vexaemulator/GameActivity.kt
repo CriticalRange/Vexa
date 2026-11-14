@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.ComponentName
 import android.content.Context
+import com.critical.vexaemulator.state.*
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.ActivityInfo
@@ -22,6 +23,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.WindowManager
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -51,6 +53,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -100,10 +103,16 @@ import com.critical.vexaemulator.ui.theme.VexaMotion
 import com.critical.vexaemulator.ui.theme.VexaTheme
 import com.critical.vexaemulator.ui.theme.VoidColors
 import com.critical.vexaemulator.ui.theme.resolveDark
+import com.critical.vexaemulator.x11.ProtonLaunch
+import com.critical.vexaemulator.x11.ProtonSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val WORKER_PROCESS = "com.critical.vexaemulator:runtime_worker"
 private const val LOGCAT_TAG_RUNTIME_EXIT = "Vexa-RuntimeExit"
@@ -133,6 +142,10 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var runtimeBound = false
     private var pendingLaunchRequest: LaunchRequest? = null
     private var guestLaunchStarted = false
+    private var presentedView by mutableStateOf<View?>(null)
+    private var windowsGuest by mutableStateOf(false)
+    private var proton: ProtonSession? = null
+    private var protonRequest: LaunchRequest? = null
     private fun directLaunchRequest(): LaunchRequest? {
         if (!intent.getBooleanExtra(EXTRA_DIRECT_LAUNCH, false)) return null
         fun required(key: String) = requireNotNull(intent.getStringExtra(key)) { "Missing Steam launch field: $key" }
@@ -160,13 +173,24 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var loggedTouch = false
     private val pointerRecord = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
 
+    private val statusId: String?
+        get() {
+            val id = intent.getStringExtra(EXTRA_PROGRAM_ID)?.takeIf { it.isNotBlank() } ?: return null
+            return gameKey(id, com.critical.vexaemulator.guest.GuestCatalog.find(id)?.steamAppId)
+        }
+    private fun reportGameFailure(explanation: String) {
+        statusId?.let { GameStatuses.fail(it, GameIssue(explanation)) }
+    }
+
     private fun closeGameActivity() {
         if (isExiting) return
         isExiting = true
+        statusId?.let { GameStatuses.endSession(it) }
 
-        sendSurfaceDestroyed()
+        if (proton == null) sendSurfaceDestroyed()
         sendUnregister()
         sendStopRuntime()
+        releaseProton()
 
         if (runtimeBound) {
             runCatching {
@@ -182,7 +206,17 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var uiIncomingHandler = object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
             when (msg.what) {
+                RuntimeIpc.MSG_WORKER_CONNECTION_STATE -> {
+                    workerConnectionState = msg.data.getInt(
+                        RuntimeIpc.KEY_WORKER_CONNECTION_STATE,
+                        RuntimeIpc.WORKER_CONNECTING,
+                    )
+                    if (workerConnectionState == RuntimeIpc.WORKER_DISCONNECTED) showLoading = false
+                }
                 RuntimeIpc.MSG_START_RESULT -> {
+                    // A user-initiated stop may return a nonzero process status;
+                    // late results must not replace the already reported outcome.
+                    if (isExiting) return
                     // This message means the runtime session is over: either the
                     // guest called exit/exit_group (the code is its exit status)
                     // or the launch failed. The worker process is single-use and
@@ -197,6 +231,11 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                             "code" to code.toString()
                         )
                     )
+                    statusId?.let { id ->
+                        if (code == 0) GameStatuses.clear(id)
+                        else GameStatuses.fail(id, GameIssue(
+                            "The game stopped before the session completed normally. Try launching again; if it repeats, review the game settings or open logs."))
+                    }
                     closeGameActivity()
                 }
 
@@ -205,6 +244,9 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                         val category = msg.data.getString(RuntimeIpc.KEY_CATEGORY).orEmpty()
                         val message = msg.data.getString(RuntimeIpc.KEY_MESSAGE).orEmpty()
                         val fieldsJson = msg.data.getString(RuntimeIpc.KEY_FIELDS_JSON).orEmpty()
+                        if (!isExiting && category == "FEX" && message == "ExecuteThread begin") {
+                            statusId?.let { GameStatuses.set(it, GamePhase.Running) }
+                        }
 
                         if (category == "BOOT" && message.contains("RuntimeService created")) {
                             runCatching {
@@ -250,6 +292,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var showDebugMenu by mutableStateOf(false)
     private var hideFilters by mutableStateOf(true)
     private var lastRuntimePid by mutableStateOf<Int?>(null)
+    private var workerConnectionState by mutableStateOf(RuntimeIpc.WORKER_CONNECTING)
 
     // Boot checklist flags, in the order the loading screen lists them.
     private var bootInstalled by mutableStateOf(false)
@@ -259,6 +302,15 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var bootStarted by mutableStateOf(false)
     private var bootCloudDone by mutableStateOf(false)
     private var cloudDetail by mutableStateOf<String?>(null)
+    private var steamSkipVisible by mutableStateOf(false)
+    private var steamSignInJob: Job? = null
+    private val steamSignInSkipped = AtomicBoolean(false)
+
+    private fun skipSteamSignIn() {
+        if (!steamSignInSkipped.compareAndSet(false, true)) return
+        steamSkipVisible = false
+        steamSignInJob?.cancel()
+    }
     private var cloudConflict by mutableStateOf<List<com.critical.vexaemulator.steam.CloudConflict>?>(null)
     private var cloudChoice = kotlinx.coroutines.CompletableDeferred<com.critical.vexaemulator.steam.CloudChoice>()
     private val bootStep: Int
@@ -569,8 +621,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 putStringArrayList(RuntimeIpc.KEY_LAUNCH_ARGS, ArrayList(request.launchArgs))
             }
         }
-        runCatching {
-            serviceMessenger?.send(msg)
+        try {
+            checkNotNull(serviceMessenger) { "Runtime service is not connected" }.send(msg)
+        } catch (failure: Exception) {
+            VexaLogger.log(LogLevel.ERROR, LogCategory.FAILURE, "Could not submit game launch: ${failure.message}")
+            reportGameFailure("The game service disconnected before launch. Try launching again. If it repeats, restart VEXA and check the logs.")
+            closeGameActivity()
         }
     }
 
@@ -609,6 +665,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             replyTo = uiMessenger
             data = Bundle().apply {
                 putInt(RuntimeIpc.KEY_SURFACE_FORMAT, surfaceFormat)
+                putParcelable(RuntimeIpc.KEY_SURFACE, latestSurface)
                 putInt(RuntimeIpc.KEY_SURFACE_WIDTH, surfaceWidth)
                 putInt(RuntimeIpc.KEY_SURFACE_HEIGHT, surfaceHeight)
             }
@@ -639,7 +696,9 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             sendRegister()
 
             pendingLaunchRequest?.let { req ->
-                if (tryLaunchWithSurface(req)) {
+                if (proton != null) {
+                    tryFinishProtonLaunch()
+                } else if (tryLaunchWithSurface(req)) {
                     pendingLaunchRequest = null
                 }
             }
@@ -658,6 +717,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         override fun onServiceDisconnected(name: ComponentName?) {
             runtimeBound = false
             serviceMessenger = null
+            workerConnectionState = RuntimeIpc.WORKER_DISCONNECTED
+            showLoading = false
+            if (!isExiting) {
+                reportGameFailure("The game session disconnected. Try launching again. If it repeats, restart VEXA and review the logs.")
+                closeGameActivity()
+            }
             VexaLogger.log(
                 level = LogLevel.WARN,
                 category = LogCategory.BOOT,
@@ -677,6 +742,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         override fun onBindingDied(name: ComponentName?) {
             runtimeBound = false
             serviceMessenger = null
+            workerConnectionState = RuntimeIpc.WORKER_DISCONNECTED
+            showLoading = false
+            if (!isExiting) {
+                reportGameFailure("The game session disconnected. Try launching again. If it repeats, restart VEXA and review the logs.")
+                closeGameActivity()
+            }
             VexaLogger.log(
                 LogLevel.ERROR,
                 LogCategory.BOOT,
@@ -696,6 +767,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         VexaPrefs.init(this)
+        statusId?.let { GameStatuses.set(it, GamePhase.Starting) }
         startForegroundService(Intent(this, RuntimeService::class.java).apply {
             action = "com.critical.vexaemulator.HEADLESS_START"
         })
@@ -705,6 +777,11 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 // Back never closes the game. A KEYCODE_BACK already sent Escape
                 // through dispatchKeyEvent; only gesture-style backs land here.
                 if (SystemClock.uptimeMillis() - lastBackKeyTime < 1000) return
+                val session = proton
+                if (session != null) {
+                    session.escape()
+                    return
+                }
                 pad.onDirectKey(true, XKeys.ESCAPE)
                 pad.onDirectKey(false, XKeys.ESCAPE)
                 VexaLogger.log(
@@ -725,8 +802,8 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             )
         )
 
-        pad.onFaceKey = { down, keysym -> writePointer(if (down) 2 else 3, keysym, 0, PadCtl.SYNTH_FLAG) }
-        pad.onDirectKey = { down, keysym -> writePointer(if (down) 2 else 3, keysym, 0, 0) }
+        pad.onFaceKey = { down, keysym -> deliverPadKey(down, keysym, synth = true) }
+        pad.onDirectKey = { down, keysym -> deliverPadKey(down, keysym, synth = false) }
         pad.onPadButton = { down, control -> writePointer(7, control, if (down) 1 else 0, 0) }
         pad.profile = PadProfiles.forProgram(intent.getStringExtra(EXTRA_PROGRAM_ID))
         pad.overlay = VexaPrefs.padFor(intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty())
@@ -776,15 +853,19 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         val program = com.critical.vexaemulator.guest.GuestCatalog.find(
             intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty()
         )
+        presentedView = gameSurfaceView
         setContent {
             VexaEmulatorTheme(darkTheme = VexaPrefs.themeMode.resolveDark(), animate = true) {
                 GameScreen(
-                    surfaceView = gameSurfaceView,
+                    gameView = presentedView ?: gameSurfaceView,
                     program = program,
+                    proton = windowsGuest,
                     runtimePid = lastRuntimePid,
+                    workerConnectionState = workerConnectionState,
                     sessionStartMs = sessionStartMs,
                     bootStep = bootStep,
                     cloudDetail = cloudDetail,
+                    onSkipSteam = if (steamSkipVisible) ::skipSteamSignIn else null,
                     cloudConflict = cloudConflict,
                     onCloudChoice = { picked, remember ->
                         if (remember) {
@@ -819,8 +900,14 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                         if (mouseToUi()) releaseGuestMouse()
                     },
                     pad = pad,
-                    onTypeChar = ::typeGuestChar,
-                    onTypeKey = ::tapGuestKey,
+                    onTypeChar = { ch ->
+                        val session = proton
+                        if (session != null) session.typeChar(ch) else typeGuestChar(ch)
+                    },
+                    onTypeKey = { keysym ->
+                        val session = proton
+                        if (session != null) session.tapKeysym(keysym) else tapGuestKey(keysym)
+                    },
                 )
             }
         }
@@ -866,7 +953,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (event.isFromSource(android.view.InputDevice.SOURCE_MOUSE) && mouseToUi()) {
             return super.dispatchGenericMotionEvent(event)
         }
-        if (handlePhysicalMouse(event)) return true
+        if (proton == null && handlePhysicalMouse(event)) return true
         if (pad.onMotion(event)) return true
         return super.dispatchGenericMotionEvent(event)
     }
@@ -882,7 +969,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
                 mouseGestureToUi = false
             }
-            if (!toUi && handlePhysicalMouse(event)) return true
+            if (!toUi && proton == null && handlePhysicalMouse(event)) return true
         }
         return super.dispatchTouchEvent(event)
     }
@@ -934,21 +1021,71 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private fun padSynthFlag(): Int =
         if (pad.profile.sendFallbackToSdl) 0 else PadCtl.SYNTH_FLAG
 
-    private val padSink = object : PadSink {
-        override fun pointer(type: Int, x: Int, y: Int, state: Int) =
-            writePointer(type, x, y, state or
-                if (pad.profile.packedX11Pointer) PadCtl.SYNTH_FLAG else padSynthFlag())
-        override fun key(down: Boolean, keysym: Int) =
-            writePointer(if (down) 2 else 3, keysym, 0, padSynthFlag())
-        override fun directKey(down: Boolean, keysym: Int) =
-            writePointer(if (down) 2 else 3, keysym, 0, 0)
-        override fun pad(control: Int, value: Int) =
-            writePointer(7, control, value, 0)
+    private fun deliverPadKey(
+        down: Boolean,
+        keysym: Int,
+        synth: Boolean,
+    ) {
+        val session = proton
+        if (session != null) {
+            session.setKeysym(keysym, down)
+            return
+        }
+        writePointer(if (down) 2 else 3, keysym, 0, if (synth) PadCtl.SYNTH_FLAG else 0)
     }
+
+    private val padSink =
+        object : PadSink {
+            override fun pointer(
+                type: Int,
+                x: Int,
+                y: Int,
+                state: Int,
+            ) {
+                val session = proton
+                if (session != null) {
+                    session.pointer(type, x, y, state)
+                    return
+                }
+                writePointer(
+                    type,
+                    x,
+                    y,
+                    state or
+                        if (pad.profile.packedX11Pointer) PadCtl.SYNTH_FLAG else padSynthFlag(),
+                )
+            }
+
+            override fun key(
+                down: Boolean,
+                keysym: Int,
+            ) = deliverPadKey(down, keysym, synth = !pad.profile.sendFallbackToSdl)
+
+            override fun directKey(
+                down: Boolean,
+                keysym: Int,
+            ) = deliverPadKey(down, keysym, synth = false)
+
+            override fun pad(
+                control: Int,
+                value: Int,
+            ) = writePointer(7, control, value, 0)
+        }
 
     @Volatile private var lastBackKeyTime = 0L
 
+    // Gesture backs are handled by onBackPressedDispatcher above. Physical
+    // key down/up events still need guest routing; calling the public inherited
+    // dispatch method preserves normal UI delivery for keys we do not consume.
+    @android.annotation.SuppressLint("GestureBackNavigation", "RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Leave device volume controls to Android rather than routing them to the guest.
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
+        ) {
+            return super.dispatchKeyEvent(event)
+        }
         Log.i(
             "VEXA-PAD",
             "key code=${event.keyCode} action=${event.action} " +
@@ -962,6 +1099,19 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         // The debug console has a search field; physical keys belong to it.
         if (showDebugMenu && GuestKeyboard.isKeyboardSource(event)) {
             return super.dispatchKeyEvent(event)
+        }
+        val session = proton
+        if (session != null && !backToUi()) {
+            // Gamepad buttons 96-110 are missing from Lorie's key table. GuestPad
+            // turns them into WASD and the other fallback keysyms first.
+            if (pad.onKey(event, padSink)) return true
+            if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
+                lastBackKeyTime = event.eventTime
+            }
+            val down = event.action == KeyEvent.ACTION_DOWN
+            if (down && event.repeatCount > 0) return true
+            session.view.sendKeyEvent(0, event.keyCode, down)
+            return true
         }
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_DOWN) {
@@ -1025,7 +1175,11 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         super.onStart()
         if (!runtimeBound) {
             val intent = Intent(this, RuntimeService::class.java)
-            bindService(intent, runtimeConnection, Context.BIND_AUTO_CREATE)
+            // BIND_IMPORTANT gives :runtime this top-app activity's scheduling group.
+            // RuntimeService binds the worker with BIND_IMPORTANT too, so the guest
+            // runs in the top-app cpuset (big cores, top-app boost) instead of
+            // inheriting the default group of a foreground service.
+            bindService(intent, runtimeConnection, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
         }
     }
 
@@ -1035,6 +1189,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        if (proton != null) return
         latestSurface = holder.surface
         VexaLogger.log(
             level = LogLevel.INFO,
@@ -1053,13 +1208,30 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (program == null && intent.getBooleanExtra(EXTRA_DIRECT_LAUNCH, false)) {
             if (guestLaunchStarted) return
             guestLaunchStarted = true
-            val direct = runCatching { directLaunchRequest() }.getOrElse {
-                VexaLogger.log(LogLevel.ERROR, LogCategory.FAILURE, "Invalid Steam launch: ${it.message}")
-                finish()
-                return
-            } ?: return
-            if (!runtimeBound || serviceMessenger == null || !tryLaunchWithSurface(direct))
-                pendingLaunchRequest = direct
+            lifecycleScope.launch {
+                val direct = try {
+                    withContext(Dispatchers.IO) {
+                        // Direct launches bypass GuestInstaller.install, including
+                        // its APK payload refresh. Never reuse stale thunk assets.
+                        com.critical.vexaemulator.guest.GuestInstaller.ensureRuntime(this@GameActivity)
+                        directLaunchRequest()
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    VexaLogger.log(LogLevel.ERROR, LogCategory.FAILURE, "Invalid Steam launch: ${error.message}")
+                    reportGameFailure("Game preparation failed. Check available storage and game settings, then try again. Logs contain the technical details.")
+                    finish()
+                    return@launch
+                } ?: return@launch
+                if (isExiting) return@launch
+                if (ProtonLaunch.isWindowsExecutable(direct)) {
+                    startWindowsGuest(direct)
+                    return@launch
+                }
+                if (!runtimeBound || serviceMessenger == null || !tryLaunchWithSurface(direct))
+                    pendingLaunchRequest = direct
+            }
             return
         }
         if (program == null) {
@@ -1078,9 +1250,29 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 .orEmpty()
             if (steamAppId.isNotEmpty()) {
                 cloudDetail = "signing in to Steam"
+                steamSkipVisible = false
+                steamSignInSkipped.set(false)
                 VexaLogger.log(LogLevel.INFO, LogCategory.BOOT, "Reading Steam session")
-                val session = withContext(Dispatchers.IO) { SteamLink.ensureOnline(this@GameActivity) }
-                if (session == null) {
+                val signIn = async(Dispatchers.IO) { SteamLink.ensureOnline(this@GameActivity) }
+                steamSignInJob = signIn
+                val skipWatch = launch {
+                    delay(5_000)
+                    if (signIn.isActive) steamSkipVisible = true
+                }
+                val session = try {
+                    signIn.await()
+                } catch (error: CancellationException) {
+                    if (!steamSignInSkipped.get()) throw error
+                    null
+                } finally {
+                    skipWatch.cancel()
+                    steamSignInJob = null
+                    steamSkipVisible = false
+                }
+                if (steamSignInSkipped.get()) {
+                    cloudDetail = "Steam sign-in skipped"
+                    VexaLogger.log(LogLevel.INFO, LogCategory.BOOT, "Steam sign-in skipped")
+                } else if (session == null) {
                     VexaLogger.log(
                         LogLevel.WARN,
                         LogCategory.BOOT,
@@ -1107,6 +1299,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     message = "Guest install failed: ${t.message}",
                     fields = mapOf("id" to program.id)
                 )
+                reportGameFailure("Game files could not be prepared. Check free storage and the selected executable, then retry. Open logs for details.")
                 finish()
                 return@launch
             }.let { request ->
@@ -1116,17 +1309,8 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 val merged = request.launchEnv + prefEnv + extra
                 request.copy(launchEnv = merged)
             }
-            // Windows titles need the separate Proton process and real X11
-            // frontend. Keep ELF titles on the direct Android Surface path.
-            try {
-                if (com.critical.vexaemulator.steam.SteamworksHost.routeWindowsGame(this@GameActivity, request)) {
-                    finish()
-                    return@launch
-                }
-            } catch (t: Throwable) {
-                VexaLogger.log(LogLevel.ERROR, LogCategory.FAILURE,
-                    "Windows launch failed: ${t.message}", mapOf("id" to program.id))
-                finish()
+            if (ProtonLaunch.isWindowsExecutable(request)) {
+                startWindowsGuest(request)
                 return@launch
             }
             bootInstalled = true
@@ -1202,7 +1386,6 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 pendingLaunchRequest = request
                 return@launch
             }
-            // TODO: Add a retry mechanism or exit later
             VexaLogger.log(
                 level = LogLevel.INFO,
                 category = LogCategory.SURFACE,
@@ -1212,6 +1395,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        if (proton != null) return
         latestSurface = holder.surface
         surfaceWidth = width
         surfaceHeight = height
@@ -1239,6 +1423,10 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        if (proton != null) {
+            latestSurface = null
+            return
+        }
         VexaLogger.log(
             level = LogLevel.INFO,
             category = LogCategory.SURFACE,
@@ -1269,6 +1457,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        if (!isChangingConfigurations) com.critical.vexaemulator.x11.ShaderPreparation.cancel()
+        if (isFinishing) statusId?.let { GameStatuses.endSession(it) }
+        if (proton != null) {
+            sendStopRuntime()
+            releaseProton()
+        }
         runCatching { pointerOut?.close() }
         pointerOut = null
         if (runtimeBound) {
@@ -1328,6 +1522,84 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         return position + read
     }
 
+    private suspend fun startWindowsGuest(request: LaunchRequest) {
+        val prepared =
+            try {
+                withContext(Dispatchers.IO) { ProtonLaunch.prepare(this@GameActivity, request, intent.getStringExtra(EXTRA_PROGRAM_ID)) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                VexaLogger.log(
+                    LogLevel.ERROR,
+                    LogCategory.FAILURE,
+                    "Windows launch failed: ${failure.message}",
+                )
+                reportGameFailure("The Windows game could not be prepared. Check the game files and settings, then try again. Open logs for details.")
+                finish()
+                return
+            }
+        windowsGuest = true
+        cloudDetail = null
+        bootInstalled = true
+        bootLandscape = true
+        surfaceSizeLabel = "${ProtonLaunch.SCREEN_WIDTH}×${ProtonLaunch.SCREEN_HEIGHT}"
+        protonRequest = prepared
+        val session =
+            ProtonSession(
+                context = this,
+                onRendererReady = { tryFinishProtonLaunch() },
+                onFailed = { message ->
+                    VexaLogger.log(LogLevel.ERROR, LogCategory.FAILURE, message)
+                    reportGameFailure("The game display could not start. Try again or review graphics settings. Open logs for details.")
+                    closeGameActivity()
+                },
+            )
+        proton = session
+        presentedView = session.view
+        session.start(JFile(prepared.rootfsPath))
+        startGuestOutputTail(JFile(prepared.artifactDirectory))
+        lifecycleScope.launch {
+            delay(12000)
+            if (showLoading) {
+                showLoading = false
+                VexaLogger.log(
+                    LogLevel.WARN,
+                    LogCategory.ACTIVITY,
+                    "Loading overlay dismissed by watchdog timeout",
+                )
+            }
+        }
+        if (serviceMessenger == null) pendingLaunchRequest = prepared
+        tryFinishProtonLaunch()
+    }
+
+    private fun tryFinishProtonLaunch() {
+        if (runtimeStarted) return
+        val session = proton ?: return
+        val request = protonRequest ?: return
+        if (!session.rendererReady || serviceMessenger == null) {
+            pendingLaunchRequest = request
+            return
+        }
+        pendingLaunchRequest = null
+        bootPublished = true
+        runtimeStarted = true
+        sendStartRuntime(request)
+        bootStarted = true
+        session.view.requestFocus()
+        lifecycleScope.launch {
+            delay(450)
+            showLoading = false
+            session.view.requestFocus()
+        }
+    }
+
+    private fun releaseProton() {
+        proton?.release()
+        proton = null
+        protonRequest = null
+    }
+
     private fun hideSystemBars() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
@@ -1342,12 +1614,15 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
 
 @Composable
 private fun GameScreen(
-    surfaceView: SurfaceView,
+    gameView: View,
     program: GuestProgram?,
+    proton: Boolean,
     runtimePid: Int?,
+    workerConnectionState: Int,
     sessionStartMs: Long,
     bootStep: Int,
     cloudDetail: String?,
+    onSkipSteam: (() -> Unit)?,
     cloudConflict: List<com.critical.vexaemulator.steam.CloudConflict>?,
     onCloudChoice: (com.critical.vexaemulator.steam.CloudChoice, Boolean) -> Unit,
     surfaceSize: String?,
@@ -1393,10 +1668,12 @@ private fun GameScreen(
     BackHandler(enabled = showDebugMenu) { onToggleDebugMenu() }
 
     Box(modifier = Modifier.fillMaxSize().background(VoidColors.bgBase)) {
-        AndroidView(
-            factory = { surfaceView },
-            modifier = Modifier.fillMaxSize()
-        )
+        key(gameView) {
+            AndroidView(
+                factory = { gameView },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         if (!showLoading) {
             GuestPadOverlay(pad)
         }
@@ -1430,6 +1707,7 @@ private fun GameScreen(
                     QuickPanelWithLogs(
                         program = program,
                         runtimePid = runtimePid,
+                        workerConnectionState = workerConnectionState,
                         sessionStartMs = sessionStartMs,
                         onOpenDebug = { openDebug(emptySet()) },
                         onOpenLogs = openDebug,
@@ -1477,12 +1755,17 @@ private fun GameScreen(
             // Collected here, not in GameScreen: log flushes must not recompose
             // the whole game screen while playing.
             val lastMessage by LogStore.entries.collectAsState()
+            val shaderMessage by com.critical.vexaemulator.x11.ShaderPreparation.progress.collectAsState()
+            val preparingShaders by com.critical.vexaemulator.x11.ShaderPreparation.isPreparing.collectAsState()
             GameLoadingOverlay(
                 program = program,
                 step = bootStep,
                 surfaceSize = surfaceSize,
-                lastMessage = lastMessage.lastOrNull()?.message,
+                lastMessage = shaderMessage ?: lastMessage.lastOrNull()?.message,
+                shaderPreparation = if (preparingShaders) shaderMessage else null,
                 cloudDetail = cloudDetail,
+                proton = proton,
+                onSkip = onSkipSteam,
                 onDebug = { openDebug(emptySet()) },
                 onClose = onBack,
             )
@@ -1517,6 +1800,7 @@ private fun GameScreen(
 private fun QuickPanelWithLogs(
     program: GuestProgram?,
     runtimePid: Int?,
+    workerConnectionState: Int,
     sessionStartMs: Long,
     onOpenDebug: () -> Unit,
     onOpenLogs: (Set<com.critical.vexaemulator.logging.LogLevel>) -> Unit,
@@ -1531,6 +1815,7 @@ private fun QuickPanelWithLogs(
     QuickPanel(
         program = program,
         runtimePid = runtimePid,
+        workerConnectionState = workerConnectionState,
         sessionStartMs = sessionStartMs,
         entries = entries,
         onOpenDebug = onOpenDebug,

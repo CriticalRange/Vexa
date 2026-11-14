@@ -20,6 +20,8 @@ public:
     // An empty path selects VEXA_X11_SOCKET, then VEXA_ROOTFS/tmp/.X11-unix/X0.
     bool Connect(const std::string &socket, std::string &error);
     uint32_t CreateWindow(uint32_t width, uint32_t height, std::string &error);
+    // Query on every call: an existing drawable can be resized independently.
+    bool GetWindowSize(uint32_t window, uint32_t &width, uint32_t &height, std::string &error);
     bool ImportHardwareBuffer(uint32_t window, uint32_t width, uint32_t height,
                               AHardwareBuffer *buffer, uint32_t &pixmap, std::string &error);
     bool Present(uint32_t window, uint32_t pixmap, uint32_t serial, std::string &error);

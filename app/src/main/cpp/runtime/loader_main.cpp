@@ -14,6 +14,8 @@
 #include <filesystem>
 #include <string_view>
 #include <unistd.h>
+#include <charconv>
+#include <fcntl.h>
 
 #include "../common/paths.h"
 #include "../logging/native_log.h"
@@ -63,14 +65,48 @@ int VexaLoaderMain(int argc, char **argv, char **envp) {
             cwd,
             childArtifacts,
     };
+    paths.preserveGuestStdio = !bootstrap;
+
+    // Consume the descriptor once. Never leak the transport variable into the
+    // next guest exec, where its number may refer to an unrelated open file.
+    if (const char* value = getenv("FEX_EXECVEFD")) {
+        int fd = -1;
+        const char* end = value + std::strlen(value);
+        const auto parsed = std::from_chars(value, end, fd);
+        if (bootstrap || parsed.ec != std::errc{} || parsed.ptr != end || fd < 0 || fcntl(fd, F_GETFD) == -1)
+            return 126;
+        // ELFCodeLoader treats descriptor zero as "no descriptor".
+        if (fd == 0) {
+            fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+            if (fd < 0) return 126;
+        }
+        paths.execFd = fd;
+        paths.executable = "/proc/self/fd/" + std::to_string(fd);
+    }
+
+    if (const char* value = getenv("FEX_SECCOMPFD")) {
+        int fd = -1;
+        const char* end = value + std::strlen(value);
+        const auto parsed = std::from_chars(value, end, fd);
+        if (bootstrap || parsed.ec != std::errc{} || parsed.ptr != end || fd < 0 ||
+            fd == paths.execFd || fcntl(fd, F_GETFD) == -1)
+            return 126;
+        paths.seccompFd = fd;
+    }
 
     std::vector<std::string> launchEnv;
     for (char **e = envp; *e; ++e) {
         const std::string entry = *e;
         if (!std::string_view(entry).starts_with("VEXA_GUEST_LD_PRELOAD=") &&
-            !std::string_view(entry).starts_with("VEXA_GUEST_LD_LIBRARY_PATH="))
+            !std::string_view(entry).starts_with("VEXA_GUEST_LD_LIBRARY_PATH=") &&
+            !std::string_view(entry).starts_with("FEX_SECCOMPFD=") &&
+            !std::string_view(entry).starts_with("FEX_EXECVEFD=") &&
+            !std::string_view(entry).starts_with("FEX_EXECVEFD_PATH="))
             launchEnv.emplace_back(entry);
     }
+    unsetenv("FEX_SECCOMPFD");
+    unsetenv("FEX_EXECVEFD");
+    unsetenv("FEX_EXECVEFD_PATH");
     for (const char *key : {"LD_PRELOAD", "LD_LIBRARY_PATH"}) {
         const auto transfer = std::string("VEXA_GUEST_") + key;
         if (const auto *value = getenv(transfer.c_str())) {

@@ -4,15 +4,41 @@
 
 VEXA routes supported x86 Linux ELF executables through FEX and supported Windows
 PE executables through a separate Proton session. Selection uses executable
-headers rather than the filename extension. Linux Steam client `execve` calls
-inside FEX use that dispatch path. An Android-side Steam launch adapter exists,
-but no Android Steam callback is currently wired to call it.
+headers rather than the filename extension. Downloaded Steam games already use
+the catalog path: `InstalledSteamPrograms` -> `CustomGuestStore` ->
+`GuestInstaller` -> `GameActivity` -> PE dispatch. Windows launch arguments and
+working directories are carried from Steam metadata. An explicit Windows launch
+entry takes precedence over an untagged entry; an untagged entry is considered
+only when the app declares Windows support. If a configured Windows launcher
+is missing or unsupported, installation reports that failure rather than
+silently substituting another EXE and losing its launch contract.
+
+Linux Steam client `execve` calls inside FEX use the native dispatch path. The
+separate Android-side `SteamworksHost.launchExecutable` adapter has no caller,
+but the catalog's Play action does not depend on it. Neither catalog dispatch
+nor Android account login establishes a working guest Linux Steam IPC session
+or third-party launcher authentication.
 
 This implements launch orchestration and an experimental real-X11 transport,
 not complete Windows game support. On the connected Android device, a
 GE-Proton10-34 `notepad.exe` window rendered through FEX and genuine headless
-X11 after the latest FEX fixes. No graphical game or FPS result has been
-verified.
+X11 after the recorded FEX fixes. Device artifacts also contain a later
+`review-d3d11/proton-session.json` with Proton and wineserver exit codes 0 after
+31.244 seconds. That successful process result alone does not verify correct
+rendered frames. `review-wined3d-verified` instead records Proton exit code 3.
+These historical artifacts have not been matched to the current source and
+packaged binary hashes. No graphical game or FPS result is established by
+those records.
+
+Android does not provide Linux `/dev/shm`. Proton launch preflight creates a
+private rootfs `dev/shm` directory (0700, with symlink directories rejected).
+The Android FEX hooks map POSIX shared-memory create/reopen/unlink operations
+there only during a tagged compatibility session. This is file-backed shared
+mapping, not a tmpfs mount; ESYNC performance and crash-recovery behavior still
+require device validation. `guest-tests/compat/proton_shm_test.c` exercises
+cross-exec sharing, unlink and directory-FD operations. Enabling ESYNC alone
+without the matching FEX hooks is insufficient: creation normally bypasses
+FEX's read-oriented rootfs lookup.
 
 ## Process model
 
@@ -281,3 +307,108 @@ claims.
 - [Android Binder reference transport](https://developer.android.com/reference/android/os/IBinder)
 - [AOSP application service registration restrictions](https://android.googlesource.com/platform/system/sepolicy/+/refs/heads/android15-tests-release/private/app_neverallows.te)
 - [DXVK driver requirements](https://github.com/doitsujin/dxvk/wiki/Driver-support)
+
+## 2026-11-14 implementation and device verification
+
+The current debug build was built and installed on Xiaomi 2407FPN8EG. This
+review changed the scoped Wine GLX once workaround, ABI-aware preload staging,
+Steam Windows launcher metadata selection and old-swapchain retirement.
+ESYNC remains off by default but accepts an explicit PROTON_NO_ESYNC=0;
+FSYNC remains disabled because the Android FEX compatibility session deliberately
+returns ENOSYS for futex_waitv to avoid seccomp SIGSYS.
+
+Validation:
+- assembleDebug succeeded; 18 focused Kotlin tests passed (4 ProtonLaunch,
+  14 SteamDepotSelection).
+- Android WSI state harness passed retirement, blocked-acquire wakeup,
+  already-acquired presentation, synchronization and teardown regressions.
+- x86_64 once regression under FEX passed 24-thread initialization, cancellation
+  retry, ordinary recursive-once semantics and Wine-scoped reentry.
+- GE-Proton10-34 ran vexa_d3d11_clear.exe through real X11 and DXVK: captured
+  output shows D3D11CreateDeviceAndSwapChain S_OK, feature level 0xb000,
+  render-target creation and successful Present with the colored surface visible.
+  Session and wineserver exited 0 after 27.266 seconds; 20 captured frames.
+  Evidence: build/proton-d3d11-20261114.png and
+  build/proton-review-20261114/baseline-{session,manifest}.json.
+
+This verifies a small D3D11 graphics program, not GTA V, Rockstar authentication,
+full guest Steam IPC, 32-bit game runtime behavior or sustained game performance.
+The i386 preload builds and has matching symbol versions, but only x86_64
+execution was tested here. The Wine-module reentry exception remains a targeted
+compatibility workaround rather than a replacement for a Wine-side root fix.
+
+Final follow-up: ESYNC initially failed at shm_open (ENOENT), then bad-fd mmap.
+Creating dev/shm alone did not help because O_CREAT skipped FEX rootfs lookup.
+The new Android Proton-only /dev/shm mapping fixes create/reopen/unlink and
+provisions private storage. The guest cross-exec shared-memory regression
+passed on device. Rebuilt GE-Proton D3D11 with ESYNC enabled then rendered the
+colored surface and successful Present, exited 0 (including wineserver) after
+19.911 seconds. Evidence: build/proton-review-20261114/esync-frame.png,
+esync-session.json and shm-probe.log. These timings are startup/probe durations,
+not a controlled performance comparison. All 49 Kotlin tests pass; final
+assembleDebug succeeds. ESYNC remains opt-in pending actual-game validation.
+
+## Brotato color and audio correction (2026-11-14)
+
+Windows Brotato uses the GL/X11 path on this device. Both GL and Vulkan
+presentation buffers now use BGRA storage, matching pinned Xlorie's channel
+interpretation; the Vulkan surface advertises the BGRA UNORM/sRGB pair.
+The Mali device accepted BGRA AHB allocation. This replaces the earlier RGBA
+restriction; other GPU stacks still need device validation.
+
+The ALSA bridge previously restarted its stopped source repeatedly. Playback
+accounting now uses OpenAL's actual sample offset, including zero remaining
+samples at the queue end; reclaim no longer restarts already-played buffers.
+The buffer pool accommodates Wine's small writes, and period negotiation uses
+at least 20 ms with four periods of capacity to tolerate the host mixer cadence.
+Restart waits for two periods of data. The separate Proton rootfs receives the
+updated audio bridge via the compatibility-helper installation path.
+
+Validation: debug build and 49 Kotlin tests passed. WSI state regressions passed
+on Android. Guest audio accounting regression passed under FEX. Visible
+GameActivity Brotato reached WAVE 2 with correct red logo/text/enemy markers.
+At approximately 113 seconds of audio feeding, the log contained only the
+initial source start (AL_INITIAL), no stopped-source restart loop; the PCM queue
+stayed supplied. This is objective underrun evidence, not a claim of a recorded
+listening test or exhaustive long-session validation. Evidence is in
+build/brotato-visible-review/{color-audio-final.png,gameplay-fixed.png,audio-fixed.log}.
+No headless game or instrumentation lifetime was used for this run.
+
+## Steam transport, CDN and Windows Dead Cells verification (2026-11-14)
+
+Steam CM health now survives client replacement; failed handshakes complete
+pending waits instead of waiting out the full deadline. Prefer directory-provided
+WSS endpoints on port443, retaining normal fallback. The Android WebSocket
+adapter uses OkHttp so domain-specific network policy uses hostname-aware TLS
+verification. Ktor CIO previously failed with CertificateException requiring
+hostname-aware checkServerTrusted. No certificate validation was disabled.
+
+SteamPipe uses the logged-in client CellID and filters eligible CDN/SteamCache
+servers for this app. Endpoint selection follows current DepotDownloader:
+retain the working endpoint and advance on failure; stale simultaneous errors
+do not skip the healthy replacement. Android HTTP permission is scoped to
+steamcontent.com and steampipe.akamaized.net, which Steam advertises for encrypted,
+checksummed content. JavaSteam Client.close must not shut down the shared
+configuration HTTP dispatcher. Download cancellation now distinguishes explicit
+user cancellation from transport interruption. Shared metadata queries survive
+navigation from catalog to game details.
+
+References:
+- https://github.com/SteamRE/DepotDownloader/blob/master/DepotDownloader/CDNClientPool.cs
+- https://github.com/SteamRE/SteamKit/blob/master/SteamKit2/SteamKit2/Steam/WebAPI/ContentServerDirectoryService.cs
+
+Device observations: OkHttp Steam login completed approximately one second after
+CM selection. CellID190 returned three global CDN endpoints despite a request
+limit of32. Transfer reached roughly9-12.5MB/s and completed the Windows
+Dead Cells install (app588650, deadcells.exe, PE i386). VPN became active during
+the transfer; this was not a controlled comparison, so improvement cannot be
+attributed solely to code changes. Build/unit checks:51 tests passed.
+
+Visible GameActivity tests: default deadcells.exe exited1 after19.585s; packaged
+Windows deadcells_gl.exe exited1 after9.625s. Diagnostic launch recorded
+/lib/ld-linux.so.2: could not open in the Wine child process; Proton rootfs has
+no i386 loader and only the GLX once shim in its i386 directory. Main native
+rootfs does have an i386 runtime, but blindly copying native fake X11 libraries
+into the real Wine rootfs would be incorrect. Gameplay, sound and controls were
+therefore not validated. Evidence: build/deadcells-dx-review.tar and
+build/deadcells-diagnostic.tar. No headless game launches were used.

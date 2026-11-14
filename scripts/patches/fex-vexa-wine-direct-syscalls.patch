@@ -1,0 +1,13 @@
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp
+@@ -1031,7 +1031,10 @@
+   SetResult(Frame, Result);
+ }
+ 
++extern "C" bool Vexa_TryWineDirectSyscall(FEXCore::Core::CpuStateFrame*) __attribute__((weak));
++
+ void SyscallHandler::HandleSyscall(FEXCore::Core::CpuStateFrame* Frame) {
++  if (Is64BitMode() && !SeccompEmulator.HasFilter(Frame) && Vexa_TryWineDirectSyscall && Vexa_TryWineDirectSyscall(Frame)) return;
+   // Grab the return address which will be inside the JIT.
+   const uint64_t JITPC = reinterpret_cast<uint64_t>(__builtin_extract_return_addr(__builtin_return_address(0)));
+   const auto Is64Bit = Is64BitMode();

@@ -185,8 +185,9 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
         if (down) pressedKeys.put(keyCode, scanCode); else pressedKeys.delete(keyCode);
         return sendKeyEvent(mNativeContext, scanCode, keyCode, down);
     }
-    @Override public boolean onKeyDown(int code, KeyEvent event) { return sendKeyEvent(event.getScanCode(), code, true) || super.onKeyDown(code,event); }
-    @Override public boolean onKeyUp(int code, KeyEvent event) { return sendKeyEvent(event.getScanCode(), code, false) || super.onKeyUp(code,event); }
+    // A nonzero Android scan code is forwarded as a Linux evdev code and skips the key table.
+    @Override public boolean onKeyDown(int code, KeyEvent event) { return sendKeyEvent(0, code, true) || super.onKeyDown(code,event); }
+    @Override public boolean onKeyUp(int code, KeyEvent event) { return sendKeyEvent(0, code, false) || super.onKeyUp(code,event); }
     public void sendTextEvent(byte[] text) { checkThread(); if (mNativeContext != 0 && text != null) sendTextEvent(mNativeContext,text); }
     @Override public boolean onCheckIsTextEditor() { return true; }
     @Override public InputConnection onCreateInputConnection(EditorInfo info) {

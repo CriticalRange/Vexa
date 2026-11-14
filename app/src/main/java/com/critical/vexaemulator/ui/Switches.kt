@@ -8,6 +8,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -75,14 +78,14 @@ fun VexaSwitch(
             .clip(PillShape)
             .background(track)
             .border(1.dp, if (checked) Color.Transparent else c.hairline, PillShape)
-            .clickable(
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 enabled = enabled,
-            ) {
-                haptics.tick()
-                onCheckedChange(!checked)
-            }
+                onValueChange = { haptics.tick(); onCheckedChange(it) },
+            )
             .padding(3.dp),
     ) {
         Box(
@@ -167,13 +170,12 @@ fun SwitchRow(
     SettingRow(
         label = label,
         description = description,
-        modifier = modifier,
+        modifier = modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange),
         icon = icon,
         iconTint = iconTint,
         dot = dot,
-        onClick = { onCheckedChange(!checked) },
     ) {
-        VexaSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        VexaSwitch(checked = checked, onCheckedChange = onCheckedChange, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 

@@ -16,7 +16,9 @@ namespace Vexa::Common {
         std::string workingDir;
         std::string artifactDir;
 
-        int execFd{-1}; // -1 here means path-based launch (current behavior for now)
+        int seccompFd{-1}; // Consumed by FEX before executing the re-exec guest.
+        int execFd{-1}; // Inherited ELF descriptor; -1 selects a pathname launch.
+        bool preserveGuestStdio{false}; // exec must retain guest pipes/redirections.
     };
 }
 

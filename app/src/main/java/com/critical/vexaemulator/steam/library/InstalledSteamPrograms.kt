@@ -4,6 +4,8 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 data class InstalledSteamProgram(
     val id: String,
@@ -11,13 +13,18 @@ data class InstalledSteamProgram(
     val appId: Int,
     val relativePath: String,
     val fileName: String,
+    val args: List<String> = emptyList(),
+    val workingDirectory: String = "",
+    /** "windows" or "linux". Empty on records written before the field existed. */
+    val os: String = "",
 )
 
 // Finished downloads are also merged into GuestCatalog.userPrograms by CustomGuestStore.load.
 object InstalledSteamPrograms {
+    private val gate = Any()
     private const val relativeFile = "steam-library/installed.json"
 
-    fun read(context: Context): List<InstalledSteamProgram> {
+    fun read(context: Context): List<InstalledSteamProgram> = synchronized(gate) {
         val file = File(context.filesDir, relativeFile)
         if (!file.isFile) return emptyList()
         return runCatching {
@@ -38,6 +45,11 @@ object InstalledSteamPrograms {
                             appId = appId,
                             relativePath = relativePath,
                             fileName = fileName,
+                            args = item.optJSONArray("args")?.let { args ->
+                                List(args.length()) { args.optString(it) }
+                            } ?: emptyList(),
+                            workingDirectory = item.optString("workingDirectory"),
+                            os = item.optString("os"),
                         ),
                     )
                 }
@@ -46,24 +58,29 @@ object InstalledSteamPrograms {
     }
 
     fun upsert(context: Context, program: InstalledSteamProgram) {
-        val current = read(context).filterNot { it.id == program.id } + program
-        val array = JSONArray()
-        current.forEach { item ->
-            array.put(
-                JSONObject()
-                    .put("id", item.id)
-                    .put("title", item.title)
-                    .put("appId", item.appId)
-                    .put("relativePath", item.relativePath)
-                    .put("fileName", item.fileName),
-            )
+        synchronized(gate) {
+            val current = read(context).filterNot { it.id == program.id } + program
+            val array = JSONArray()
+            current.forEach { item ->
+                array.put(
+                    JSONObject()
+                        .put("id", item.id)
+                        .put("title", item.title)
+                        .put("appId", item.appId)
+                        .put("relativePath", item.relativePath)
+                        .put("fileName", item.fileName)
+                        .put("args", JSONArray(item.args))
+                        .put("workingDirectory", item.workingDirectory)
+                        .put("os", item.os),
+                )
+            }
+            val file = File(context.filesDir, relativeFile)
+            file.parentFile?.mkdirs()
+            val temp = File(file.parentFile, "${file.name}.tmp")
+            temp.writeText(JSONObject().put("programs", array).toString())
+            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         }
-        val file = File(context.filesDir, relativeFile)
-        file.parentFile?.mkdirs()
-        val temp = File(file.parentFile, "${file.name}.tmp")
-        temp.writeText(JSONObject().put("programs", array).toString())
-        if (file.exists() && !file.delete()) error("Could not replace installed Steam library")
-        if (!temp.renameTo(file)) error("Could not write installed Steam library")
+        // CustomGuestStore.load takes its own lock and calls read: avoid lock inversion.
         com.critical.vexaemulator.guest.CustomGuestStore.load(context)
     }
 }

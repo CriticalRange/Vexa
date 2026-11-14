@@ -131,6 +131,7 @@ fun EdgeHandle(
 fun QuickPanel(
     program: GuestProgram?,
     runtimePid: Int?,
+    workerConnectionState: Int,
     sessionStartMs: Long,
     entries: List<VexaLogEntry>,
     onOpenDebug: () -> Unit,
@@ -174,9 +175,12 @@ fun QuickPanel(
                         Badge("x86_64", BloodRed)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        StatusDot(c.success, size = 6.dp, pulse = true)
+                        val connected = workerConnectionState == com.critical.vexaemulator.runtime.RuntimeIpc.WORKER_CONNECTED
+                        val disconnected = workerConnectionState == com.critical.vexaemulator.runtime.RuntimeIpc.WORKER_DISCONNECTED
+                        StatusDot(if (connected) c.success else if (disconnected) c.error else c.warning, size = 6.dp, pulse = connected)
                         Text(
-                            "running" + (runtimePid?.let { " · pid $it" } ?: ""),
+                            (if (connected) "worker connected" else if (disconnected) "worker disconnected" else "connecting") +
+                                (runtimePid?.let { " · supervisor pid $it" } ?: ""),
                             style = MonospaceTypography.labelSmall.copy(color = c.textSecondary),
                         )
                     }

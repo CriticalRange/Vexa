@@ -1,6 +1,7 @@
 package com.critical.vexaemulator.steam
 
 import com.critical.vexaemulator.steam.library.SteamDepotDownloader
+import com.critical.vexaemulator.steam.library.SteamBuild
 import `in`.dragonbra.javasteam.types.KeyValue
 import org.junit.Assert.*
 import org.junit.Test
@@ -12,6 +13,55 @@ class SteamDepotSelectionTest {
         node("manifests", node("public", KeyValue("gid", "123"))),
         KeyValue("dlcappid", if (dlc) "999" else "0"),
     )
+
+    @Test fun quotedSteamArgumentsKeepSpacesAndWindowsPaths() {
+        assertEquals(
+            listOf("-game", "My Game", "C:\\games\\save", ""),
+            SteamDepotDownloader.parseLaunchArguments("-game \"My Game\" C:\\games\\save \"\""),
+        )
+    }
+
+    @Test fun windowsUsesUntaggedLauncherWithoutSelectingLinuxEntry() {
+        val app = node("app", node("common", KeyValue("oslist", "windows,linux")),
+            node("config", node("launch",
+                node("0", KeyValue("executable", "Launcher.exe")),
+                node("1", KeyValue("executable", "game.sh"), node("config", KeyValue("oslist", "linux"))))))
+        assertEquals("Launcher.exe", SteamDepotDownloader.launchExecutable(app, "windows"))
+        assertEquals("game.sh", SteamDepotDownloader.launchExecutable(app, "linux"))
+    }
+
+    @Test fun explicitWindowsEntryWinsOverUntaggedEntry() {
+        val app = node("app", node("common", KeyValue("oslist", "windows")),
+            node("config", node("launch",
+                node("0", KeyValue("executable", "setup.exe")),
+                node("1", KeyValue("executable", "Launcher.exe"), node("config", KeyValue("oslist", "windows"))))))
+        assertEquals("Launcher.exe", SteamDepotDownloader.launchExecutable(app, "windows"))
+        assertNull(SteamDepotDownloader.launchExecutable(app, "linux"))
+    }
+
+    @Test fun missingConfiguredWindowsLauncherDoesNotSilentlyChooseAnotherExecutable() {
+        val root = java.nio.file.Files.createTempDirectory("vexa-steam-launch").toFile()
+        try {
+            // A valid alternative PE would previously be selected by the file
+            // scan, discarding the official launcher's arguments and workdir.
+            java.io.RandomAccessFile(java.io.File(root, "Game.exe"), "rw").use { output ->
+                output.setLength(512)
+                output.write(byteArrayOf(0x4d, 0x5a))
+                output.seek(60)
+                output.writeInt(Integer.reverseBytes(64))
+                output.seek(64)
+                output.write(byteArrayOf(0x50, 0x45, 0, 0, 0x64, 0x86.toByte()))
+                output.seek(84)
+                output.write(byteArrayOf(112, 0, 2, 0, 0x0b, 2))
+            }
+            assertEquals("Game.exe", SteamDepotDownloader.resolveExecutable(root, null, SteamBuild.Windows))
+            val failure = runCatching {
+                SteamDepotDownloader.resolveExecutable(root, "Launcher.exe", SteamBuild.Windows)
+            }.exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+            assertTrue(failure!!.message!!.contains("Launcher.exe"))
+        } finally { root.deleteRecursively() }
+    }
 
     @Test fun linuxNeedsSharedFilesButNotWindowsOrUnownedDlc() {
         val app = node("app", node("common", KeyValue("oslist", "windows,linux")),
@@ -27,5 +77,65 @@ class SteamDepotSelectionTest {
     @Test fun missingPublicManifestIsNotDownloadable() {
         val app = node("app", node("common", KeyValue("oslist", "linux")), node("depots", node("1", node("config", KeyValue("oslist", "linux")))))
         assertTrue(SteamDepotDownloader.linuxDepots(app, 100).isEmpty())
+    }
+
+    @Test fun windowsBuildKeepsSharedFilesAndSkipsLinux() {
+        val app =
+            node(
+                "app",
+                node("common", KeyValue("oslist", "windows,linux")),
+                node("depots", depot(1, "linux"), depot(2, ""), depot(3, "windows"), depot(4, "windows", dlc = true)),
+            )
+        assertEquals(listOf(2, 3), SteamDepotDownloader.windowsDepots(app, 100).map { it.depotId })
+    }
+
+    @Test fun linuxOnlyGameHasNoWindowsBuild() {
+        val app = node("app", node("common", KeyValue("oslist", "linux")), node("depots", depot(1, "linux"), depot(2, "")))
+        assertTrue(SteamDepotDownloader.windowsDepots(app, 100).isEmpty())
+    }
+
+    @Test fun windowsOnlySharedDepotIsAWindowsBuild() {
+        val app = node("app", node("common", KeyValue("oslist", "windows")), node("depots", depot(1, "")))
+        assertEquals(listOf(1), SteamDepotDownloader.windowsDepots(app, 100).map { it.depotId })
+    }
+
+    @Test fun windowsUsesEntitledDepotInsteadOfUnrelatedWindowsVariants() {
+        val app = node("app", node("common", KeyValue("oslist", "windows")),
+            node("depots", depot(1399721, "windows"), depot(1399723, "windows"),
+                depot(1399725, "windows"), depot(10, "")))
+        val candidates = SteamDepotDownloader.windowsDepots(app, 1399720)
+        assertEquals(listOf(1399721, 10),
+            SteamDepotDownloader.downloadDepots(candidates, setOf(1399721, 10), SteamBuild.Windows).map { it.depotId })
+    }
+
+    @Test fun windowsKeepsPlatformFallbackWhenPackageOmitsPlatformDepot() {
+        val app = node("app", node("common", KeyValue("oslist", "windows")),
+            node("depots", depot(1, "windows"), depot(2, ""), depot(3, "")))
+        val candidates = SteamDepotDownloader.windowsDepots(app, 100)
+        assertEquals(listOf(1, 2),
+            SteamDepotDownloader.downloadDepots(candidates, setOf(2), SteamBuild.Windows).map { it.depotId })
+    }
+
+    @Test fun linuxStillAllowsPlatformDepotWhenPackageOmitsIt() {
+        val app = node("app", node("common", KeyValue("oslist", "linux")),
+            node("depots", depot(8, "linux"), depot(9, "")))
+        val candidates = SteamDepotDownloader.linuxDepots(app, 100)
+        assertEquals(listOf(8, 9),
+            SteamDepotDownloader.downloadDepots(candidates, setOf(9), SteamBuild.Linux).map { it.depotId })
+    }
+
+    @Test fun peArchitectureUsesAllFourOffsetBytes() {
+        val file = java.io.File.createTempFile("vexa-pe-offset", ".exe")
+        try {
+            java.io.RandomAccessFile(file, "rw").use { output ->
+                val offset = 0x10080
+                output.setLength(offset + 6L)
+                output.seek(60)
+                output.writeInt(Integer.reverseBytes(offset))
+                output.seek(offset + 4L)
+                output.write(byteArrayOf(0x64, 0x86.toByte()))
+            }
+            assertEquals(0, SteamDepotDownloader.peBitnessRank(file))
+        } finally { file.delete() }
     }
 }

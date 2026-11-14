@@ -5,6 +5,9 @@
 #include <string>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <Tools/LinuxEmulation/LinuxSyscalls/GdbServer.h>
+#include <Tools/LinuxEmulation/LinuxSyscalls/Syscalls.h>
 
 #include "../logging/native_log.h"
 #include "../logging/crash_signals.h"
@@ -33,10 +36,12 @@ namespace Vexa::Runtime {
     }
 
     static void CleanupAll() {
+        Init::StopGuestThreads(g_state);
+        delete g_state.gdbServer;
+        g_state.gdbServer = nullptr;
         if (g_state.parentThread) {
             Init::TeardownParentThread(g_state);
         }
-        Init::TeardownThreadHandlers(g_state);
         // SetSyscallHandler(nullptr) dereferences the handler; the context is destroyed below anyway.
         if (g_state.ctx) {
             g_state.ctx->SetThunkHandler(nullptr);
@@ -45,6 +50,7 @@ namespace Vexa::Runtime {
         g_state.linuxSyscallHandler = nullptr;
         g_state.thunkHandler.reset();
         g_state.signalDelegator.reset();
+        Init::TeardownThreadHandlers(g_state);
         g_state.ctx.reset();
         // FEX objects (including the x32 handler's allocator) must be destroyed
         // before their allocator hooks and reserved address ranges disappear.
@@ -83,7 +89,7 @@ namespace Vexa::Runtime {
             "VEXA_PROTON_PATH", "VEXA_STEAM_CLIENT_PATH", "VEXA_COMPAT_DATA_ROOT",
             "VEXA_PROTON_PYTHON", "VEXA_PROTON_SESSION_SCRIPT", "VEXA_PROTON_DISPLAY_BACKEND",
             "VEXA_PROTON_ROOTFS",
-            "VEXA_REAL_X11", "VEXA_X11_SOCKET",
+            "VEXA_REAL_X11", "VEXA_X11_SOCKET", "DISPLAY", "VEXA_X11_CPU_PRESENT", "VEXA_X11_SYNC_TRACE",
             "VEXA_GRAPHICS_BACKEND", "VEXA_GLX_SWAP_INTERVAL", "VEXA_GL_SHADOW",
             "VEXA_VK_PROFILE", "VEXA_VK_MAILBOX", "VEXA_VK_OPTIMIZE_LOOPS",
             "VEXA_VK_KEEP_DEDICATED_PREF", "VEXA_VK_NO_SPEC_COMPOSITE_FIX",

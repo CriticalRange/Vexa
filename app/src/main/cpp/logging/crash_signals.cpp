@@ -75,18 +75,11 @@ namespace {
     constexpr size_t kAltStackSize = 64 * 1024;
     constexpr uint32_t kMaxCrashRecords = 32;
 
-    // FEX recovers from several signals without crashing: it emulates unaligned
-    // atomics (ldapr/stlr) raised from JIT code, and its dispatcher stubs run a
-    // deliberate hlt/brk "fault dance" to return from guest signals. All of
-    // these reach this hook. Cache anonymous executable ranges (JIT code and
-    // dispatcher stubs) to tell these handled fixups apart from real faults.
-    struct JitRange {
-        uintptr_t lo;
-        uintptr_t hi;
-    };
-    static JitRange g_jit_ranges[32]{};
-    static size_t g_jit_range_count = 0;
-    static uint32_t g_fixup_count = 0;
+    // FEX recovers from many signals without crashing: unaligned atomics raised
+    // from JIT code, the dispatcher's hlt/brk return from guest signal handlers,
+    // SMC write faults and deferred-signal interrupts. Those are serviced by FEX's
+    // own handlers before anything here runs, so this file never needs to tell
+    // them apart from real faults (and never reads /proc in a signal handler).
 
     static inline void WriteFd(int fd, const char *s, size_t n) {
         if (fd < 0 || !s || n == 0) return;
@@ -294,163 +287,12 @@ namespace {
         close(fd);
     }
 
-    static void ScanJitRanges() {
-        g_jit_range_count = 0;
-        const int fd = ::open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
-        if (fd >= 0) {
-            {
-                static char buf[1024 * 1024];
-                size_t used = 0;
-                for (;;) {
-                    const ssize_t n = read(fd, buf + used, sizeof(buf) - used - 1);
-                    if (n < 0) {
-                        if (errno == EINTR) continue;
-                        break;
-                    }
-                    if (n == 0) break;
-                    used += static_cast<size_t>(n);
-                    if (used >= sizeof(buf) - 1) break;
-                }
-                close(fd);
-                buf[used] = '\0';
-
-                char *line = buf;
-                while (*line) {
-                    char *eol = line;
-                    while (*eol && *eol != '\n') ++eol;
-                    char *end = nullptr;
-                    const uintptr_t lo = strtoull(line, &end, 16);
-                    uintptr_t hi = 0;
-                    char *perms = nullptr;
-                    if (end && *end == '-') {
-                        hi = strtoull(end + 1, &end, 16);
-                        perms = end;
-                        while (*perms == ' ') ++perms;
-                    }
-                    if (perms && perms[2] == 'x' &&
-                        g_jit_range_count < sizeof(g_jit_ranges) / sizeof(g_jit_ranges[0])) {
-                        // FEX JIT code buffers are anonymous executable pages,
-                        // shown empty or as [anon:*] tags in maps. File-backed
-                        // and other named mappings are host libraries.
-                        char *tail = eol;
-                        while (tail > perms && (tail[-1] == ' ' || tail[-1] == '\t')) --tail;
-                        char *name = tail;
-                        while (name > perms && name[-1] != ' ' && name[-1] != '\t') --name;
-                        const bool anon_tag = (tail - name) >= 6 && memcmp(name, "[anon:", 6) == 0;
-                        // Anonymous regions leave the inode field as the last
-                        // token (all digits); named files end in a path. Check
-                        // the whole token so digit-leading filenames aren't
-                        // mistaken for anonymous JIT regions.
-                        bool inode_tail = name < tail;
-                        for (char *c = name; inode_tail && c < tail; ++c) {
-                            inode_tail = (*c >= '0' && *c <= '9');
-                        }
-                        if (anon_tag || inode_tail) {
-                            g_jit_ranges[g_jit_range_count].lo = lo;
-                            g_jit_ranges[g_jit_range_count].hi = hi;
-                            ++g_jit_range_count;
-                        }
-                    }
-                    line = *eol ? eol + 1 : eol;
-                }
-            }
-        }
-    }
-
-    static bool PcInJitRegion(uintptr_t pc) {
-        for (size_t i = 0; i < g_jit_range_count; ++i) {
-            if (pc >= g_jit_ranges[i].lo && pc < g_jit_ranges[i].hi) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    static bool IsHandledJitAtomicFixup(int sig, const siginfo_t *si, const ucontext_t *uc) {
-#if defined(__aarch64__)
-        if (!si || !uc) {
-            return false;
-        }
-        switch (sig) {
-        case SIGBUS:
-            if (si->si_code != BUS_ADRALN) {
-                return false;
-            }
-            break;
-        case SIGILL:
-        case SIGTRAP:
-            // FEX's dispatcher stubs end every handled guest signal with a
-            // deliberate hlt/brk "fault dance" back into JIT code, and guest
-            // SIGILL/SIGTRAP delivery uses the same trampolines — all handled.
-            break;
-        default:
-            return false;
-        }
-        const uintptr_t pc = static_cast<uintptr_t>(uc->uc_mcontext.pc);
-        if (PcInJitRegion(pc)) {
-            return true;
-        }
-        // JIT may have allocated a new code buffer since the last scan.
-        ScanJitRanges();
-        return PcInJitRegion(pc);
-#else
-        (void) sig;
-        (void) si;
-        (void) uc;
-        return false;
-#endif
-    }
-
     static inline void WriteKeyHex(const char *key, uint64_t v) {
         WriteLit("[VEXA][CRASH] ");
         WriteCStr(key);
         WriteLit("=");
         WriteHex64(v);
         WriteLit("\n");
-    }
-
-    static bool AltStackUsable(const ucontext_t *uc) {
-        if (!uc) return false;
-        const uintptr_t sp = reinterpret_cast<uintptr_t>(uc->uc_stack.ss_sp);
-        if (sp < 0x10000u || (sp & 7u) != 0) return false;
-        if (uc->uc_stack.ss_size < 16) return false;
-        if (uc->uc_stack.ss_flags & SS_DISABLE) return false;
-        return true;
-    }
-
-    // True when the faulting instruction is translated guest code. Celeste's
-    // Mono heap commits by touching pages that are not mapped yet; each touch
-    // is a SIGSEGV inside the JIT. Those are guest faults, not host crashes.
-    static bool GuestJitFault(const ucontext_t *uc) {
-#if defined(__aarch64__)
-        if (!uc) return false;
-        const uintptr_t pc = static_cast<uintptr_t>(uc->uc_mcontext.pc);
-        if (PcInJitRegion(pc)) return true;
-        ScanJitRanges();
-        return PcInJitRegion(pc);
-#else
-        (void) uc;
-        return false;
-#endif
-    }
-
-    // FEX raises SEGV_ACCERR on its own guard page and interrupt page while JIT is healthy.
-    static bool ShouldCaptureEarly(int sig, const siginfo_t *si, const ucontext_t *uc) {
-        if (!AltStackUsable(uc)) return true;
-        if (sig == SIGABRT || sig == SIGILL || sig == SIGFPE || sig == SIGSYS || sig == SIGBUS) {
-            return true;
-        }
-        if (sig != SIGSEGV) return false;
-        // Copying the process map on every guest page fault made Celeste's
-        // content load look frozen. FEX still delivers the signal.
-        if (GuestJitFault(uc)) return false;
-        if (!si || si->si_code != SEGV_ACCERR) return true;
-        const uintptr_t fault = reinterpret_cast<uintptr_t>(si->si_addr);
-        uintptr_t pc = 0;
-#if defined(__aarch64__)
-        if (uc) pc = static_cast<uintptr_t>(uc->uc_mcontext.pc);
-#endif
-        return fault < 0x10000u || pc < 0x10000u;
     }
 
     // Scudo keeps an MTE/TBI tag in the top byte. Kernel si_addr does not.
@@ -834,24 +676,13 @@ namespace {
         memset(&g_prev_altstack, 0, sizeof(g_prev_altstack));
     }
 
+    // FEX calls this only on its fatal paths (a fault on a thread it doesn't own
+    // with a default disposition, or a FEX thread whose signal state is
+    // unusable), right before the signal's default action. Handled fixups and
+    // guest signal returns never get here, so capturing context is affordable.
+    // Handled unaligned-atomic counts are logged by FEX's SIGBUS handler.
     static void EarlyThunkHook(int sig, void *info, void *uctx) {
         const auto *si = static_cast<const siginfo_t *>(info);
-        const auto *uc = static_cast<const ucontext_t *>(uctx);
-        if (IsHandledJitAtomicFixup(sig, si, uc)) {
-            const uint32_t count = __atomic_add_fetch(&g_fixup_count, 1u, __ATOMIC_RELAXED);
-            if ((count & 0xFF) == 1) {
-                BeginCapture(true);
-                WriteLit("[VEXA][CRASH] handled_fixup count=");
-                WriteU32(count);
-                WriteLit(" signal=");
-                WriteU32(static_cast<unsigned>(sig));
-                WriteLit("\n");
-                WriteSigName(sig);
-                EndCapture();
-            }
-            return;
-        }
-        if (!ShouldCaptureEarly(sig, si, uc)) return;
         if (__atomic_exchange_n(&g_early_busy, 1, __ATOMIC_ACQ_REL) != 0) return;
 
         const uint32_t seq = __atomic_add_fetch(&g_early_count, 1u, __ATOMIC_RELAXED);
@@ -888,15 +719,14 @@ namespace {
             }
         }
 
-        // Deliberate dispatcher faults: the GuestSignal_*/SignalReturn/pause
-        // stubs live in the FEXMem_Misc code buffer (outside the JIT region)
-        // and fault on purpose to deliver guest signals or unwind state.
-        // IsAddressInCodeBuffer doesn't cover them, so without this check a
-        // plain guest SIGSEGV is misclassified as a fatal host-code fault.
-        // Let FEX's delegator (HandleGuestSignal) handle them instead.
-        if (Signal == SIGSEGV && GuestJitFault(reinterpret_cast<const ucontext_t *>(uctx))) {
-            // Same guest page faults as the early hook. Do not dump or copy
-            // maps; the guest handler commits the page and resumes.
+        // A fault raised by translated guest code is a guest fault (Celeste's
+        // Mono heap commits pages by touching them, for example). FEX delivers
+        // it to the guest handler; never dump or copy maps for it. FEX's own
+        // code-buffer lookup replaces the old /proc/self/maps scan, which ran
+        // in this signal path and overflowed with guest JIT regions.
+        if (uctx && Thread && Thread->CTX &&
+            Thread->CTX->IsAddressInCodeBuffer(
+                    Thread, static_cast<uintptr_t>(reinterpret_cast<const ucontext_t *>(uctx)->uc_mcontext.pc))) {
             return false;
         }
 

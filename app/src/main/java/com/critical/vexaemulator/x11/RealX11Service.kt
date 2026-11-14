@@ -29,6 +29,7 @@ class RealX11Service : Service() {
         const val WIDTH = "width"
         const val HEIGHT = "height"
         const val CAPTURE_FRAMES = "captureFrames"
+        const val CPU_PRESENT = "cpuPresent"
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -44,6 +45,8 @@ class RealX11Service : Service() {
     private var captureFrames = false
     private var width = 1280
     private var height = 720
+    private var cpuPresent = false
+    private var xorgArgv = ":0 -ac -nolisten tcp -noreset"
 
     private fun createOffscreenRenderer() {
         if (!headless || offscreenView != null) return
@@ -54,7 +57,10 @@ class RealX11Service : Service() {
             }
             File(artifacts, "frames.txt").writeText("0\n")
         }
-        File(artifacts, "session.txt").writeText("pid=${Process.myPid()} started=${System.currentTimeMillis()} width=$width height=$height format=RGBX_8888 capture=$captureFrames\n")
+        File(artifacts, "session.txt").writeText(
+            "pid=${Process.myPid()} started=${System.currentTimeMillis()} width=$width height=$height " +
+                "format=RGBX_8888 capture=$captureFrames cpuPresent=$cpuPresent argv=$xorgArgv\n",
+        )
         val worker = HandlerThread("x11-frame-drain").apply { start() }
         captureThread = worker
         var frames = 0L
@@ -146,13 +152,22 @@ class RealX11Service : Service() {
             reply(target, FAILED, Bundle().apply { putString(ERROR, "A different X11 rootfs is already active") })
             return
         }
-        if (ready) { reply(target, READY); return }
+        val requestedCpuPresent = msg.data.getBoolean(CPU_PRESENT, false)
+        if (ready) {
+            android.util.Log.i(
+                "VexaX11",
+                "Xorg already ready; argv unchanged cpuPresent=$cpuPresent requested=$requestedCpuPresent argv=$xorgArgv",
+            )
+            reply(target, READY)
+            return
+        }
         waiting.add(target)
         if (starting) return
         starting = true
         root = requested
         headless = msg.data.getBoolean(HEADLESS, false)
         captureFrames = msg.data.getBoolean(CAPTURE_FRAMES, false)
+        cpuPresent = requestedCpuPresent
         width = msg.data.getInt(WIDTH, 1280).coerceIn(1, 8192)
         height = msg.data.getInt(HEIGHT, 720).coerceIn(1, 8192)
         try {
@@ -163,8 +178,12 @@ class RealX11Service : Service() {
             Os.setenv("TMPDIR", temporary.path, true)
             Os.setenv("XKB_CONFIG_ROOT", xkb.path, true)
             // Rootfs fonts are discovered from TMPDIR's parent by upstream Xorg.
+            val args = mutableListOf(":0", "-ac", "-nolisten", "tcp", "-noreset")
+            if (cpuPresent) args += "-disable-gpu-present"
+            xorgArgv = args.joinToString(" ")
+            android.util.Log.i("VexaX11", "Xorg start cpuPresent=$cpuPresent argv=$xorgArgv")
             entry = CmdEntryPoint(this)
-            require(entry!!.start(arrayOf(":0", "-ac", "-nolisten", "tcp", "-noreset"))) {
+            require(entry!!.start(args.toTypedArray())) {
                 "Xorg startup rejected its configuration"
             }
             awaitSocket(SystemClock.uptimeMillis() + 15_000)

@@ -4,7 +4,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Color
 import com.critical.vexaemulator.guest.GuestProgram
+import com.critical.vexaemulator.runtime.GuestExecutableFormat
+import com.critical.vexaemulator.runtime.GuestExecutableFormats
 import com.critical.vexaemulator.ui.theme.VexaTheme
+import java.io.File
 
 enum class ProgramCategory(val label: String) {
     All("All"),
@@ -66,4 +69,21 @@ fun GuestProgram.typeBadge(): Pair<String, Color> {
         ProgramCategory.BusyBox -> "BusyBox" to c.warning
         else -> if (fileName.endsWith(".so")) "Shared lib" to c.ultraviolet else "ELF" to c.plasma
     }
+}
+
+/** Windows or Linux for program info. Catalog entries are Linux. Uninstalled pages stay blank. */
+fun GuestProgram.platformName(executable: File? = null): String? {
+    when (system) {
+        "windows" -> return "Windows"
+        "linux" -> return "Linux"
+    }
+    if (executable != null && executable.isFile) {
+        return when (GuestExecutableFormats.detect(executable)) {
+            GuestExecutableFormat.PE -> "Windows"
+            GuestExecutableFormat.ELF -> "Linux"
+            GuestExecutableFormat.OTHER -> null
+        }
+    }
+    if (!userAdded && fileName.isNotEmpty()) return "Linux"
+    return null
 }

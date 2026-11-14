@@ -11,9 +11,12 @@
 #include <time.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <limits.h>
 
 #define AL_FORMAT_MONO16 0x1101
 #define AL_FORMAT_STEREO16 0x1103
+#define AL_FORMAT_MONO_FLOAT32 0x10010
+#define AL_FORMAT_STEREO_FLOAT32 0x10011
 #define AL_SOURCE_STATE 0x1010
 #define AL_PLAYING 0x1012
 #define AL_PAUSED 0x1013
@@ -23,7 +26,8 @@
 #define AL_VENDOR 0xB001
 #define AL_VERSION 0xB002
 #define AL_RENDERER 0xB003
-#define NBUF 8
+#define NBUF 64
+#define AL_SAMPLE_OFFSET 0x1025
 
 typedef void* (*alc_open_fn)(const char*);
 typedef void* (*alc_create_fn)(void*, const int*);
@@ -40,6 +44,7 @@ typedef void (*al_pause_fn)(unsigned);
 typedef void (*al_geti_fn)(unsigned, int, int*);
 typedef const char* (*al_string_fn)(int);
 typedef int (*al_error_fn)(void);
+typedef char (*al_extension_fn)(const char*);
 
 static alc_open_fn p_alcOpenDevice;
 static alc_create_fn p_alcCreateContext;
@@ -57,6 +62,7 @@ static al_pause_fn p_alSourcePause;
 static al_geti_fn p_alGetSourcei;
 static al_string_fn p_alGetString;
 static al_error_fn p_alGetError;
+static al_extension_fn p_alIsExtensionPresent;
 
 static void* g_al;
 static void* g_device;
@@ -71,6 +77,8 @@ static int g_open;
 static int g_writes;
 static unsigned g_rate = 44100;
 static unsigned g_channels = 2;
+static int g_format = 2; /* S16_LE; FLOAT_LE is 14. */
+static int g_float32;
 static unsigned long g_period = 1024;
 static unsigned long g_buffer = 2048;
 static unsigned long g_queued_frames;
@@ -87,19 +95,16 @@ static unsigned long now_ms(void) {
   return (unsigned long)ts.tv_sec * 1000ul + (unsigned long)ts.tv_nsec / 1000000ul;
 }
 
-/* Estimated frames still queued: tracked queue minus what realtime playback
-   has consumed since the last OpenAL query. Avoids hammering the host
-   device lock on every guest poll. */
+/* OpenAL owns the playback clock. Wall-clock extrapolation counted time while
+   the source was stopped and lost the offset whenever buffers were reclaimed. */
+static void al_current(void);
 static unsigned long est_queued(void) {
-  unsigned long now = now_ms();
-  unsigned long played = 0;
-  if (now > g_last_reclaim_ms) {
-    played = (now - g_last_reclaim_ms) * g_rate / 1000ul;
-    if (played > g_queued_frames) {
-      played = g_queued_frames;
-    }
-  }
-  return g_queued_frames - played;
+  int offset = 0;
+  if (!g_ready) return 0;
+  al_current();
+  p_alGetSourcei(g_source, AL_SAMPLE_OFFSET, &offset);
+  return offset > 0 ? ((unsigned long)offset >= g_queued_frames ? 0
+      : g_queued_frames - (unsigned long)offset) : g_queued_frames;
 }
 
 static int al_sym(void** dst, const char* name) {
@@ -135,7 +140,8 @@ static int al_init(void) {
       !al_sym((void**)&p_alSourcePause, "alSourcePause") ||
       !al_sym((void**)&p_alGetSourcei, "alGetSourcei") ||
       !al_sym((void**)&p_alGetString, "alGetString") ||
-      !al_sym((void**)&p_alGetError, "alGetError")) {
+      !al_sym((void**)&p_alGetError, "alGetError") ||
+      !al_sym((void**)&p_alIsExtensionPresent, "alIsExtensionPresent")) {
     return 0;
   }
   g_device = p_alcOpenDevice(NULL);
@@ -148,6 +154,8 @@ static int al_init(void) {
     fprintf(stderr, "[VEXA][ALSA] alcCreateContext failed\n");
     return 0;
   }
+  g_float32 = p_alIsExtensionPresent("AL_EXT_FLOAT32") != 0;
+  fprintf(stderr, "[VEXA][ALSA] native float32=%d (no PCM conversion)\n", g_float32);
   p_alGenSources(1, &g_source);
   p_alGenBuffers(NBUF, g_bufs);
   g_nfree = NBUF;
@@ -171,26 +179,12 @@ static void al_current(void) {
 static void al_reclaim(void) {
   int processed = 0;
   unsigned long now = now_ms();
-  if (g_nfree > 0 && now - g_last_reclaim_ms < 20) {
+  if (g_nfree > 0 && now - g_last_reclaim_ms < 2) {
     return;
   }
   g_last_reclaim_ms = now;
   al_current();
   p_alGetSourcei(g_source, AL_BUFFERS_PROCESSED, &processed);
-  /* Underrun recovery must live here, not only in writei: once the pool is
-     exhausted writei returns EAGAIN before reaching the restart code, so a
-     stopped source would starve the queue forever. */
-  if (processed == 0 && g_queued_frames > 0) {
-    int state = 0;
-    p_alGetSourcei(g_source, AL_SOURCE_STATE, &state);
-    if (state != AL_PLAYING) {
-      if ((g_restarts++ & 7) == 0) {
-        fprintf(stderr, "[VEXA][ALSA] restart src n=%d state=%x qf=%lu\n",
-                g_restarts, state, g_queued_frames);
-      }
-      p_alSourcePlay(g_source);
-    }
-  }
   while (processed > 0 && g_nfree < NBUF) {
     unsigned id = 0;
     p_alSourceUnqueueBuffers(g_source, 1, &id);
@@ -225,6 +219,7 @@ int snd_pcm_open(void** pcm, const char* name, int stream, int mode) {
     return -ENODEV;
   }
   g_open = 1;
+  g_format = 2;
   g_writes = 0;
   /* SND_PCM_NONBLOCK */
   g_nonblock = mode & 1;
@@ -274,8 +269,9 @@ int snd_pcm_hw_params_set_access(void* pcm, void* params, int access) {
 int snd_pcm_hw_params_set_format(void* pcm, void* params, int format) {
   (void)pcm;
   (void)params;
-  /* SND_PCM_FORMAT_S16_LE */
-  return format == 2 ? 0 : -EINVAL;
+  if (format != 2 && (format != 14 || !g_float32)) return -EINVAL;
+  g_format = format;
+  return 0;
 }
 int snd_pcm_hw_params_set_channels(void* pcm, void* params, unsigned int channels) {
   (void)pcm;
@@ -306,6 +302,7 @@ int snd_pcm_hw_params_set_buffer_size_near(void* pcm, void* params, unsigned lon
   (void)params;
   if (!val) return -EINVAL;
   if (*val < 64) *val = 1024;
+  if (*val < g_period * 4) *val = g_period * 4;
   g_buffer = *val;
   return 0;
 }
@@ -362,6 +359,7 @@ long snd_pcm_writei(void* pcm, const void* buffer, unsigned long frames) {
   int bytes;
   if (!pcm || !g_ready || !g_open) return -ENODEV;
   if (!buffer || frames == 0) return 0;
+  al_reclaim();
   al_current();
   /* Blocking-mode writes wait for room instead of bouncing EAGAIN; the guest
      retry loop burns a full core and starves the OpenSL mixer otherwise. */
@@ -384,9 +382,20 @@ long snd_pcm_writei(void* pcm, const void* buffer, unsigned long frames) {
     struct timespec ts = { 0, 2000000L };
     nanosleep(&ts, NULL);
   }
+  const unsigned sample_bytes = g_format == 14 ? 4 : 2;
+  if (frames > INT_MAX / (g_channels * sample_bytes)) return -EINVAL;
+  bytes = (int)(frames * g_channels * sample_bytes);
+  const int al_format = g_format == 14
+      ? (g_channels == 1 ? AL_FORMAT_MONO_FLOAT32 : AL_FORMAT_STEREO_FLOAT32)
+      : (g_channels == 1 ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16);
   id = g_free[--g_nfree];
-  bytes = (int)frames * (int)g_channels * (int)sizeof(int16_t);
-  p_alBufferData(id, g_channels == 1 ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16, buffer, bytes, (int)g_rate);
+  p_alBufferData(id, al_format, buffer, bytes, (int)g_rate);
+  const int upload_error = p_alGetError();
+  if (upload_error) {
+    g_free[g_nfree++] = id;
+    fprintf(stderr, "[VEXA][ALSA] upload format=%x bytes=%d error=%x\n", al_format, bytes, upload_error);
+    return -EIO;
+  }
   for (int i = 0; i < NBUF; ++i) {
     if (g_bufs[i] == id) {
       g_buf_frames[i] = (unsigned)frames;
@@ -400,7 +409,7 @@ long snd_pcm_writei(void* pcm, const void* buffer, unsigned long frames) {
   }
   p_alSourceQueueBuffers(g_source, 1, &id);
   p_alGetSourcei(g_source, AL_SOURCE_STATE, &state);
-  if (state != AL_PLAYING) {
+  if (state != AL_PLAYING && g_queued_frames >= g_period * 2) {
     static int restarts;
     if ((restarts++ & 7) == 0) {
       fprintf(stderr, "[VEXA][ALSA] restart src n=%d state=%x qf=%lu\n",
@@ -573,13 +582,13 @@ int snd_pcm_nonblock(void* pcm, int nonblock) {
 
 long snd_pcm_bytes_to_frames(void* pcm, long bytes) {
   (void)pcm;
-  const int bpf = (int)g_channels * 2;
+  const int bpf = (int)g_channels * (g_format == 14 ? 4 : 2);
   return bpf > 0 ? bytes / bpf : 0;
 }
 
 long snd_pcm_frames_to_bytes(void* pcm, long frames) {
   (void)pcm;
-  return frames * (long)g_channels * 2;
+  return frames * (long)g_channels * (g_format == 14 ? 4 : 2);
 }
 
 const char* snd_strerror(int err) {
@@ -621,5 +630,128 @@ char* snd_device_name_get_hint(const void* hint, const char* id) {
 }
 int snd_device_name_free_hint(void** hints) {
   free(hints);
+  return 0;
+}
+
+/* winealsa.drv walks cards after "default". Stop on the first call so it
+   never opens hw:N. The previous stub left *card untouched and looped. */
+int snd_card_next(int* card) {
+  if (!card) return -EINVAL;
+  *card = -1;
+  return 0;
+}
+
+int snd_ctl_pcm_next_device(void* ctl, int* device) {
+  (void)ctl;
+  if (!device) return -EINVAL;
+  *device = -1;
+  return 0;
+}
+
+size_t snd_pcm_format_mask_sizeof(void) { return 64; }
+
+int snd_pcm_format_mask_test(const void* mask, int format) {
+  (void)mask;
+  return format == 2 || (format == 14 && g_float32);
+}
+
+int snd_pcm_hw_params_get_format_mask(void* params, void* mask) {
+  (void)params;
+  (void)mask;
+  return 0;
+}
+
+int snd_pcm_hw_params_get_rate_min(void* params, unsigned int* val, int* dir) {
+  (void)params;
+  (void)dir;
+  if (!val) return -EINVAL;
+  *val = 8000;
+  return 0;
+}
+
+int snd_pcm_hw_params_get_rate_max(void* params, unsigned int* val, int* dir) {
+  (void)params;
+  (void)dir;
+  if (!val) return -EINVAL;
+  *val = 192000;
+  return 0;
+}
+
+int snd_pcm_hw_params_get_channels_min(void* params, unsigned int* val) {
+  (void)params;
+  if (!val) return -EINVAL;
+  *val = 1;
+  return 0;
+}
+
+int snd_pcm_hw_params_get_channels_max(void* params, unsigned int* val) {
+  (void)params;
+  if (!val) return -EINVAL;
+  *val = 2;
+  return 0;
+}
+
+int snd_pcm_hw_params_get_period_size(void* params, unsigned long* val, int* dir) {
+  (void)params;
+  (void)dir;
+  if (!val) return -EINVAL;
+  *val = g_period;
+  return 0;
+}
+
+int snd_pcm_hw_params_get_buffer_size(void* params, unsigned long* val) {
+  (void)params;
+  if (!val) return -EINVAL;
+  *val = g_buffer;
+  return 0;
+}
+
+int snd_pcm_hw_params_set_period_time_near(void* pcm, void* params, unsigned int* val, int* dir) {
+  unsigned long frames;
+  (void)pcm;
+  (void)params;
+  (void)dir;
+  if (!val) return -EINVAL;
+  /* Host OpenSL mixer periods can exceed 20 ms. Negotiate enough lead time
+     instead of accepting a 1-10 ms period we cannot reliably service. */
+  if (*val < 20000) *val = 20000;
+  frames = (unsigned long)g_rate * *val / 1000000ul;
+  if (frames < 64) frames = 64;
+  g_period = frames;
+  if (g_buffer < g_period * 4) g_buffer = g_period * 4;
+  *val = (unsigned int)(g_period * 1000000ul / (g_rate ? g_rate : 1));
+  return 0;
+}
+
+int snd_pcm_format_set_silence(int format, void* buf, unsigned int samples) {
+  if (!buf || (format != 2 && format != 14)) return -EINVAL;
+  memset(buf, 0, (size_t)samples * (format == 14 ? 4 : 2));
+  return 0;
+}
+
+int snd_pcm_sw_params_set_stop_threshold(void* pcm, void* params, unsigned long val) {
+  (void)pcm;
+  (void)params;
+  (void)val;
+  return 0;
+}
+
+long snd_pcm_readi(void* pcm, void* buffer, unsigned long frames) {
+  (void)pcm;
+  (void)buffer;
+  (void)frames;
+  return -ENODEV;
+}
+
+int snd_pcm_reset(void* pcm) {
+  (void)pcm;
+  return 0;
+}
+
+long snd_pcm_rewind(void* pcm, unsigned long frames) {
+  (void)pcm;
+  (void)frames;
+  /* OpenAL buffers already submitted cannot be rewound by this bridge.
+     Match snd_pcm_rewindable()==0; never claim to have discarded samples. */
   return 0;
 }

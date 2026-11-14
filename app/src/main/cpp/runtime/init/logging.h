@@ -12,6 +12,8 @@ namespace Vexa::Runtime::Init {
 
     void CloseFexFileLogSink();
 
+    void SetSilentLog(bool silent);
+
     void InstallLogHandlers();
 
     void UninstallLogHandlers();

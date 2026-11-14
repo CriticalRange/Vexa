@@ -1,0 +1,14 @@
+{
+  "fexRevision": "4ebece88d618f730034cb363bc1c284574b135a7",
+  "fexWorkingTreeDirty": true,
+  "files": [
+    {
+      "file": "guest_32/libvulkan-guest.so",
+      "sha256": "a4d0c31afc87198e186f770eb44c28b825c8e155dc730326185c1d6a0cd1d8ca"
+    },
+    {
+      "file": "host_32/libvulkan-host.so",
+      "sha256": "5164af19a4bfa7b23e16e641c2b7cf86554438ad9fa25bdebcb0250617293791"
+    }
+  ]
+}

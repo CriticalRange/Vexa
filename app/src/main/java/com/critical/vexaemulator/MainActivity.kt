@@ -1,12 +1,15 @@
 package com.critical.vexaemulator
 
+import com.critical.vexaemulator.ui.currentGameStatus
+import com.critical.vexaemulator.ui.GameStatusLabel
+import com.critical.vexaemulator.state.GameStatuses
+import com.critical.vexaemulator.ui.SecondaryButton
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,6 +25,16 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.runtime.key
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -77,7 +90,6 @@ import com.critical.vexaemulator.steam.library.CatalogKind
 import com.critical.vexaemulator.steam.library.SteamLibrary
 import com.critical.vexaemulator.ui.BrandLogo
 import com.critical.vexaemulator.ui.DownloadStatusBar
-import com.critical.vexaemulator.ui.downloadListInset
 import com.critical.vexaemulator.ui.GhostButton
 import com.critical.vexaemulator.ui.LogoSize
 import com.critical.vexaemulator.ui.VexaGlyph
@@ -94,6 +106,7 @@ import com.critical.vexaemulator.ui.theme.TileShape
 import com.critical.vexaemulator.ui.theme.VexaEmulatorTheme
 import com.critical.vexaemulator.ui.theme.VexaTheme
 import com.critical.vexaemulator.ui.theme.resolveDark
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -129,21 +142,35 @@ private fun LauncherScreen(resumeGeneration: Int) {
     val c = VexaTheme.colors
     val context = LocalContext.current
     var libraryTick by remember { mutableIntStateOf(0) }
-    val programs = remember(libraryTick, resumeGeneration) {
+    val library by SteamLibrary.state.collectAsState()
+    val gameStates by GameStatuses.state.collectAsState()
+    val downloadFailures = gameStates.filter { (id, status) ->
+        status.issue?.downloadBuild != null && id.removePrefix("steam-").toIntOrNull() !in library.downloads
+    }
+    val programs = remember(libraryTick, resumeGeneration, library.games, library.downloads.keys) {
         GuestCatalog.merged().sortedByDescending { it.preinstalled && !it.userAdded }
     }
     var filter by rememberSaveable { mutableStateOf(LibraryFilter.Local) }
     val layoutColumns = VexaPrefs.libraryColumns
-    val library by SteamLibrary.state.collectAsState()
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
     val pullState = rememberPullToRefreshState()
-    val localScroll = rememberScrollState()
-    val allScroll = rememberScrollState()
+    val localScroll = rememberLazyGridState()
+    val allScroll = rememberLazyGridState()
     val ownedGrid = rememberLazyGridState()
     var refreshJob by remember { mutableStateOf<Job?>(null) }
+    var ownedSelection by remember { mutableIntStateOf(0) }
+    LaunchedEffect(filter) {
+        refreshJob?.cancel()
+        refreshJob = null
+        refreshing = false
+    }
 
-    Box(Modifier.fillMaxSize().background(c.bgBase).imePadding()) {
+    var downloadHeight by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val listBottom = if (library.downloads.isEmpty() && downloadFailures.isEmpty()) 20.dp else with(density) { downloadHeight.toDp() } + 12.dp
+    BoxWithConstraints(Modifier.fillMaxSize().background(c.bgBase).imePadding()) {
+        val downloadMaxHeight = maxHeight * 0.4f
         Column(
             Modifier
                 .fillMaxSize()
@@ -155,13 +182,22 @@ private fun LauncherScreen(resumeGeneration: Int) {
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GhostButton("Local", { filter = LibraryFilter.Local }, Modifier.weight(1f), active = filter == LibraryFilter.Local)
-                GhostButton("Owned", { filter = LibraryFilter.Owned }, Modifier.weight(1f), active = filter == LibraryFilter.Owned)
+                GhostButton(
+                    "Owned",
+                    {
+                        filter = LibraryFilter.Owned
+                        ownedSelection++
+                    },
+                    Modifier.weight(1f),
+                    active = filter == LibraryFilter.Owned,
+                )
                 GhostButton("All", { filter = LibraryFilter.All }, Modifier.weight(1f), active = filter == LibraryFilter.All)
             }
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 VexaIconButton(
                     VexaGlyph.Plus,
+                    contentDescription = "Add game",
                     tint = c.onAccent,
                     container = c.plasma,
                     onClick = { context.startActivity(Intent(context, AddGameActivity::class.java)) },
@@ -187,7 +223,7 @@ private fun LauncherScreen(resumeGeneration: Int) {
                         onRefresh = {
                             val previous = refreshJob
                             refreshing = true
-                            val job = scope.launch {
+                            val job = scope.launch(start = CoroutineStart.LAZY) {
                                 try {
                                     when (filter) {
                                         LibraryFilter.Local -> {
@@ -207,21 +243,24 @@ private fun LauncherScreen(resumeGeneration: Int) {
                             }
                             refreshJob = job
                             previous?.cancel()
+                            job.start()
                         },
                     ),
             ) {
-                val listBottom = downloadListInset(library.downloads.size)
                 when (filter) {
                     LibraryFilter.Owned -> OnlineGamesScreen(
                         kind = CatalogKind.Owned,
                         columns = layoutColumns,
                         gridState = ownedGrid,
+                        bottom = listBottom,
+                        reloadKey = ownedSelection,
                         modifier = Modifier.fillMaxSize(),
                     )
                     LibraryFilter.All -> OnlineGamesScreen(
                         kind = CatalogKind.All,
                         columns = layoutColumns,
-                        scrollState = allScroll,
+                        gridState = allScroll,
+                        bottom = listBottom,
                         modifier = Modifier.fillMaxSize(),
                     )
                     LibraryFilter.Local -> LocalLibrary(
@@ -249,12 +288,15 @@ private fun LauncherScreen(resumeGeneration: Int) {
                 )
             }
         }
-        if (library.downloads.isNotEmpty()) {
+        if (library.downloads.isNotEmpty() || downloadFailures.isNotEmpty()) {
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .background(c.bgBase)
+                    .heightIn(max = downloadMaxHeight)
+                    .onSizeChanged { downloadHeight = it.height }
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -263,12 +305,31 @@ private fun LauncherScreen(resumeGeneration: Int) {
                     val title = library.games.find { it.appId == appId }?.name
                         ?: GuestCatalog.find("steam-$appId")?.title
                         ?: "App $appId"
-                    DownloadStatusBar(
-                        appId = appId,
-                        title = title,
-                        progress = progress,
-                        onCancel = { SteamLibrary.cancelInstall(appId) },
-                    )
+                    key(appId) {
+                        DownloadStatusBar(
+                            appId = appId,
+                            title = title,
+                            progress = progress,
+                            onPauseResume = { SteamLibrary.toggleDownloadPause(appId) },
+                            onCancel = { SteamLibrary.cancelInstall(appId) },
+                        )
+                    }
+                }
+                downloadFailures.forEach { (id, status) ->
+                    key("failure-$id") {
+                        val appId = id.removePrefix("steam-").toIntOrNull()
+                        val title = library.games.find { it.appId == appId }?.name ?: id
+                        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                            Text(title, color = c.textPrimary, style = MaterialTheme.typography.titleSmall)
+                            GameStatusLabel(status)
+                            Text(status.issue!!.explanation, color = c.textSecondary)
+                            SecondaryButton("Review and retry", {
+                                context.startActivity(Intent(context, ProgramActivity::class.java)
+                                    .putExtra(ProgramActivity.EXTRA_APP_ID, appId ?: 0))
+                            }, Modifier.fillMaxWidth())
+                            GhostButton("Dismiss", { GameStatuses.clear(id) }, Modifier.fillMaxWidth())
+                        }
+                    }
                 }
             }
         }
@@ -279,7 +340,7 @@ private fun LauncherScreen(resumeGeneration: Int) {
 private fun HomeHeader() {
     val context = LocalContext.current
     BoxWithConstraints(Modifier.fillMaxWidth().height(64.dp)) {
-        val actionsWidth = 38.dp + 8.dp + 38.dp
+        val actionsWidth = 48.dp + 8.dp + 48.dp
         val side = maxOf(64.dp, actionsWidth)
         val chipMax = (maxWidth - side * 2 - 12.dp).coerceAtLeast(0.dp)
         BrandLogo(size = LogoSize.Header, modifier = Modifier.align(Alignment.CenterStart))
@@ -367,43 +428,29 @@ private fun LocalLibrary(
     programs: List<GuestProgram>,
     columns: Int,
     selectedId: String?,
-    scrollState: ScrollState,
+    scrollState: LazyGridState,
     bottom: Dp,
     onOpen: (GuestProgram) -> Unit,
 ) {
     val c = VexaTheme.colors
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
-            .navigationBarsPadding()
-            .padding(bottom = bottom),
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columns.coerceIn(1, 3)),
+        state = scrollState,
+        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+        contentPadding = PaddingValues(bottom = bottom),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (programs.isEmpty()) {
-            Text("No local games to show.", color = c.textTertiary)
-        } else if (columns > 1) {
-            programs.chunked(columns).forEach { rowItems ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rowItems.forEach { program ->
-                        ProgramCard(
-                            program = program,
-                            selected = program.id == selectedId,
-                            onClick = { onOpen(program) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    repeat(columns - rowItems.size) { Spacer(Modifier.weight(1f)) }
-                }
-                Spacer(Modifier.height(10.dp))
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text("No local games yet. Use + to add a game.", color = c.textSecondary)
             }
-        } else {
-            programs.forEach { program ->
-                ProgramRow(
-                    program = program,
-                    selected = program.id == selectedId,
-                    onClick = { onOpen(program) },
-                )
-                Spacer(Modifier.height(8.dp))
+        }
+        items(programs, key = { it.id }) { program ->
+            if (columns > 1) {
+                ProgramCard(program, program.id == selectedId, { onOpen(program) }, Modifier.fillMaxWidth())
+            } else {
+                ProgramRow(program, program.id == selectedId, { onOpen(program) })
             }
         }
     }
@@ -446,14 +493,16 @@ private fun ProgramRow(program: GuestProgram, selected: Boolean, onClick: () -> 
             }
         }
         Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
         Text(
             program.title,
             style = MaterialTheme.typography.titleMedium,
             color = if (selected) c.plasma else c.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
         )
+            GameStatusLabel(currentGameStatus(program.id, program.steamAppId, program.fileName.isNotBlank()))
+        }
         if (selected) {
             VexaIcon(VexaGlyph.Check, tint = c.plasma, size = 16.dp, strokeWidth = 2.6f)
         }
@@ -494,7 +543,7 @@ private fun LayoutModeIcon(columns: Int, selected: Boolean, onClick: () -> Unit)
     val tint = if (selected) c.onAccent else c.textTertiary
     Box(
         Modifier
-            .size(34.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .background(if (selected) c.plasma else Color.Transparent)
             .semantics {
@@ -583,6 +632,8 @@ private fun ProgramCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
         )
+        GameStatusLabel(currentGameStatus(program.id, program.steamAppId, program.fileName.isNotBlank()),
+            Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp))
     }
 }
 

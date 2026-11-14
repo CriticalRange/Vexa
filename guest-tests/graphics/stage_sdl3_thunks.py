@@ -4,6 +4,9 @@ import hashlib
 import os
 import shutil
 import struct
+import subprocess
+import sys
+from runtime_copy import copy_payload
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 VEXA = os.path.normpath(os.path.join(ROOT, "..", ".."))
@@ -12,6 +15,7 @@ FEX_BUILD = os.environ.get("FEX_BUILD_DIR", os.path.normpath(os.path.join(VEXA, 
 THIRD_PARTY = os.path.join(VEXA, "third_party", "install-android-arm64")
 
 PAYLOADS = (
+    ("x86_64", os.path.join(FEX_BUILD, "Guest", "libVDSO-guest.so"), "thunks/guest/libVDSO-guest.so"),
     ("x86_64", os.path.join(VEXA, "guest-tests", "audio", "libasound.so.2"),
      "rootfs/usr/lib/x86_64-linux-gnu/libasound.so.2"),
     # Keep the XkbGetMap fix in the APK; a manually pushed device shim must
@@ -112,11 +116,15 @@ def main():
     for expected_arch, source, relative in PAYLOADS:
         destination = os.path.join(RUNTIME, *relative.split("/"))
         os.makedirs(os.path.dirname(destination), exist_ok=True)
-        shutil.copy2(source, destination)
+        copy_payload(source, destination)
         print(f"staged {relative}", flush=True)
 
     if i386:
         i386.stage()
+        nm = os.environ.get('VEXA_GL_NM')
+        if nm:
+            subprocess.run([sys.executable, os.path.join(VEXA, 'scripts', 'stage_gl_runtime.py'),
+                            '--build', FEX_BUILD, '--nm', nm], check=True)
     update_stamp()
     print("SDL3_THUNKS_READY", flush=True)
 

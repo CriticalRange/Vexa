@@ -1,6 +1,6 @@
 package com.critical.vexaemulator.ui.theme
 
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
@@ -12,7 +12,6 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 
 enum class ThemeMode { Light, Dark, System }
@@ -53,7 +52,7 @@ fun VexaEmulatorTheme(
     val target = if (darkTheme) VoidColors else PaperColors
     val colors = if (animate) animatedColors(target) else target
 
-    val window = (LocalContext.current as? Activity)?.window
+    val window = LocalActivity.current?.window
     SideEffect {
         window?.let {
             val controller = WindowCompat.getInsetsController(it, it.decorView)

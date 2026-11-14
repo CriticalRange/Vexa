@@ -18,6 +18,7 @@ class HeadlessX11Client(private val context: Context) {
     private var width = 1280
     private var height = 720
     private var captureFrames = false
+    private var cpuPresent = false
     private val reply = Messenger(object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
             when (msg.what) {
@@ -39,6 +40,7 @@ class HeadlessX11Client(private val context: Context) {
                         putInt(RealX11Service.WIDTH, width)
                         putInt(RealX11Service.HEIGHT, height)
                         putBoolean(RealX11Service.CAPTURE_FRAMES, captureFrames)
+                        putBoolean(RealX11Service.CPU_PRESENT, cpuPresent)
                     }
                 })
             }.onFailure { error = it.message; ready.countDown() }
@@ -47,10 +49,25 @@ class HeadlessX11Client(private val context: Context) {
         override fun onBindingDied(name: ComponentName?) = onServiceDisconnected(name)
         override fun onNullBinding(name: ComponentName?) { error = "X11 service returned no binder"; ready.countDown() }
     }
-    fun start(rootfs: String, width: Int, height: Int, captureFrames: Boolean = false) {
+    fun start(
+        rootfs: String,
+        width: Int,
+        height: Int,
+        captureFrames: Boolean = false,
+        cpuPresent: Boolean = false,
+    ) {
         check(Looper.myLooper() != Looper.getMainLooper())
-        this.rootfs = rootfs; this.width = width; this.height = height; this.captureFrames = captureFrames
-        registered = context.bindService(Intent(context, RealX11Service::class.java), connection, Context.BIND_AUTO_CREATE)
+        this.rootfs = rootfs
+        this.width = width
+        this.height = height
+        this.captureFrames = captureFrames
+        this.cpuPresent = cpuPresent
+        // The X server presents every frame; keep it in the client's scheduling group.
+        registered = context.bindService(
+            Intent(context, RealX11Service::class.java),
+            connection,
+            Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
+        )
         check(registered) { "Cannot bind real X11 service" }
         check(ready.await(25, TimeUnit.SECONDS)) { "Real X11 readiness timed out" }
         check(error == null) { error ?: "Real X11 failed" }

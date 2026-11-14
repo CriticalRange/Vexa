@@ -152,7 +152,8 @@ private object HeadlessLaunch {
         binding = appContext.bindService(
             Intent(appContext, RuntimeService::class.java),
             runtimeConnection,
-            Context.BIND_AUTO_CREATE
+            // Same scheduling-group propagation as GameActivity (see RuntimeService.bindWorker).
+            Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
         )
         if (!binding) return false
         if (!bindLatch.await(BIND_TIMEOUT_S, TimeUnit.SECONDS)) {
@@ -288,6 +289,9 @@ private object HeadlessLaunch {
                     ?: if (GuestExecutableFormats.detect(File(originalRequest.executablePath)) == GuestExecutableFormat.PE)
                         "real-x11" else null
                 val useRealX11 = backend == "real-x11"
+                val cpuPresentFromIntent = safeIntent.getStringExtra("cpuPresent") == "1"
+                val cpuPresentFromEnv = originalRequest.launchEnv.any { it == "VEXA_X11_CPU_PRESENT=1" }
+                val cpuPresent = useRealX11 && (cpuPresentFromIntent || cpuPresentFromEnv)
                 val useVulkan = backend == "vulkan"
                 val useRenderSurface = useVulkan || backend == "gles-surface"
                 val configured = CompatibilitySettings.environment(context)
@@ -312,9 +316,16 @@ private object HeadlessLaunch {
                 publishGuestWindowSize(request.rootfsPath, width, height)
 
                 if (useRealX11) {
+                    Log.i(TAG, "real-x11 cpuPresent=$cpuPresent")
                     val client = HeadlessX11Client(appContext)
                     realX11 = client
-                    client.start(request.rootfsPath, width, height, safeIntent.getBooleanExtra("captureFrames", false))
+                    client.start(
+                        request.rootfsPath,
+                        width,
+                        height,
+                        safeIntent.getBooleanExtra("captureFrames", false),
+                        cpuPresent,
+                    )
                 }
 
                 if (!bind()) {
@@ -332,8 +343,21 @@ private object HeadlessLaunch {
                     renderSurfaceRequested = true
                 }
                 val env = ArrayList(request.launchEnv.filterNot {
-                    it.substringBefore('=') in setOf("VEXA_HEADLESS", "VEXA_HEADLESS_W", "VEXA_HEADLESS_H") ||
-                        (useRealX11 && it.substringBefore('=') in setOf("DISPLAY", "VEXA_REAL_X11", "VEXA_X11_SOCKET", "VEXA_PROTON_DISPLAY_BACKEND", "VEXA_PROTON_ROOTFS", "VEXA_ROOTFS", "VEXA_WORKDIR"))
+                    it.substringBefore('=') in setOf(
+                        "VEXA_HEADLESS",
+                        "VEXA_HEADLESS_W",
+                        "VEXA_HEADLESS_H",
+                        "VEXA_X11_CPU_PRESENT",
+                    ) ||
+                        (useRealX11 && it.substringBefore('=') in setOf(
+                            "DISPLAY",
+                            "VEXA_REAL_X11",
+                            "VEXA_X11_SOCKET",
+                            "VEXA_PROTON_DISPLAY_BACKEND",
+                            "VEXA_PROTON_ROOTFS",
+                            "VEXA_ROOTFS",
+                            "VEXA_WORKDIR",
+                        ))
                 }).apply {
                     // GLES surface tests use the real ANativeWindow path; Vulkan
                     // always uses that path. Both keep the activity invisible.
@@ -345,6 +369,8 @@ private object HeadlessLaunch {
                         add("VEXA_REAL_X11=1")
                         add("VEXA_X11_SOCKET=${File(request.rootfsPath, "tmp/.X11-unix/X0").path}")
                         add("VEXA_PROTON_DISPLAY_BACKEND=external-x11")
+                        if (none { it.startsWith("VEXA_X11_VULKAN=") }) add("VEXA_X11_VULKAN=1")
+                        if (cpuPresent) add("VEXA_X11_CPU_PRESENT=1")
                         add("VEXA_PROTON_ROOTFS=${request.rootfsPath}")
                         add("VEXA_ROOTFS=${request.rootfsPath}")
                         add("VEXA_WORKDIR=${request.workingDirectory}")

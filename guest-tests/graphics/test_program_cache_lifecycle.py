@@ -36,7 +36,18 @@ code = r'''
 #include <atomic>
 #include <thread>
 #include "clone_binary_cache.h"
+using GLdouble = double;
+#include "arb_assembly_state.h"
+#include "legacy_clip_state.h"
+#include "legacy_client_state.h"
 #include "program_cache_state.inc"
+// This probe isolates program/pipeline lifetime; no fixed-function renderer
+// or alpha/clip instrumentation is constructed here.
+static void VexaRetireFixedFunction(VexaProgramContextState& state) { assert(!state.FixedFunction); }
+static bool VexaAlphaTestAvailable() { return false; }
+static bool VexaClipAvailable() { return false; }
+static void VexaApplyAlphaTest() {}
+static void VexaApplyClipPlanes() {}
 '''
 code += section("// ---- separable-pipeline vertex clone", "// Validates each bound pipeline once.")
 code += section("static void VexaPreDraw() {", "// ETS2 keeps a program pipeline bound")

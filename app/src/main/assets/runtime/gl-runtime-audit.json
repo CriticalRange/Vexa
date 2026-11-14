@@ -1,0 +1,28 @@
+{
+  "fexRevision": "4ebece88d618f730034cb363bc1c284574b135a7",
+  "fexWorkingTreeDirty": true,
+  "wineGl11ExportsComplete": true,
+  "deviceValidated": false,
+  "files": [
+    {
+      "file": "guest/libGL-guest.so",
+      "sha256": "f49833dcd2ef2bcfb18d8a4611e5d2e81ab8fe9199214d27dbae640db6287ba5",
+      "missing": [],
+      "exported": 336
+    },
+    {
+      "file": "guest_32/libGL-guest.so",
+      "sha256": "377f8486ee2ab331f45700531c7e4c2db4b6b365461ef1e26ca5fdc4a4d87876",
+      "missing": [],
+      "exported": 336
+    },
+    {
+      "file": "host/libGL-host.so",
+      "sha256": "b3c8150c4a7027638f76420c71d7f6257c18d0562d0503c37c500f16f374fa55"
+    },
+    {
+      "file": "host_32/libGL-host.so",
+      "sha256": "13cfdff8eba74bc5e2e1eeb2f65aa7b9a6d52b2a06e0dd060b572546785a4bca"
+    }
+  ]
+}

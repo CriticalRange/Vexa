@@ -2,9 +2,12 @@
 #include "vulkan_wsi.h"
 #include "x11_present.h"
 #include <algorithm>
+#include <atomic>
 #include <android/hardware_buffer.h>
 #include <chrono>
 #include <condition_variable>
+#include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,15 +16,28 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <sys/eventfd.h>
 #include <thread>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <vulkan/vulkan.h>
+#include "present_result.h"
 #include <unistd.h>
 
 namespace {
+// stderr is a file in the guest artifact directory, so stdio block-buffers it.
+// A stuck present is stopped with SIGKILL, which would drop that buffer.
+void WsiLog(const char *fmt, ...) {
+  va_list args;
+  va_start(args, fmt);
+  std::vfprintf(stderr, fmt, args);
+  va_end(args);
+  std::fflush(stderr);
+}
 // Synthetic handles are private to this WSI. Never pass them to the Android
 // ICD.
 struct Surface {
@@ -35,6 +51,14 @@ struct PresentFence {
 struct Image {
   VkImage image{};
   VkDeviceMemory memory{};
+  // Some Android ICDs expose a BGRA AHB as RGBA to Vulkan. Keep the guest's
+  // BGRA image and convert into the separately imported transport image.
+  VkImage transportImage{};
+  VkDeviceMemory transportMemory{};
+  VkImage unormImage{}; // sRGB bit-preserving staging before channel conversion.
+  VkDeviceMemory unormMemory{};
+  bool unormInitialized = false;
+  VkExtent3D extent{};
   AHardwareBuffer *buffer{};
   uint32_t pixmap{};
   bool acquired = false, busy = false, initialized = false;
@@ -44,6 +68,7 @@ struct Image {
   VkFence acquireFence{};
   bool acquireSubmitted = false;
   VkCommandBuffer acquireCommand{}, releaseCommand{};
+  VkQueryPool releaseQueries{};
 };
 struct Swapchain {
   VkDevice device;
@@ -51,14 +76,22 @@ struct Swapchain {
   uint32_t family;
   VkCommandPool pool{};
   uint32_t window, serial = 0;
+  float timestampPeriod = 0;
+  uint32_t timestampBits = 0;
+  uint32_t gpuProfileSamples = 0;
+  double gpuProfileTotalUs = 0, gpuProfileMaxUs = 0;
   // Terminal failures stay latched until this swapchain is destroyed.
   VkResult deferredError = VK_SUCCESS;
   bool destroyed = false;
+  bool retired = false; // Replacement forbids acquires, not outstanding presents.
   std::mutex stateMutex;
   std::condition_variable changed;
   struct Job {
     std::shared_ptr<PresentFence> completion;
     uint32_t image, serial;
+    // Caller fence from VkSwapchainPresentFenceInfoEXT. Not owned.
+    VkFence guest{};
+    std::chrono::steady_clock::time_point queued{};
   };
   std::deque<Job> jobs;
   std::thread worker;
@@ -69,6 +102,20 @@ struct Swapchain {
 };
 std::mutex mutex;
 std::unordered_map<VkDevice, uint32_t> deviceFamilies;
+struct TimestampSupport { float period; uint32_t bits; };
+std::unordered_map<VkDevice, TimestampSupport> deviceTimestamps;
+bool GpuProfileEnabled() {
+  static const bool enabled = [] {
+    const char* value = std::getenv("VEXA_GPU_PROFILE");
+    return value && std::strcmp(value, "1") == 0;
+  }();
+  return enabled;
+}
+uint64_t TimestampDelta(uint64_t start, uint64_t end, uint32_t bits) {
+  if (!bits || bits > 64) return 0;
+  const uint64_t mask = bits == 64 ? UINT64_MAX : (uint64_t(1) << bits) - 1;
+  return (end - start) & mask;
+}
 std::unordered_map<VkSurfaceKHR, std::unique_ptr<Surface>> surfaces;
 std::unordered_map<VkSwapchainKHR, std::shared_ptr<Swapchain>> chains;
 // Guest queue entry points and WSI's internal ownership submits share these
@@ -79,11 +126,403 @@ struct QueueState {
 };
 std::mutex queuesMutex;
 std::unordered_map<VkQueue, std::shared_ptr<QueueState>> queues;
+// Present-hang trace. Off unless VEXA_X11_SYNC_TRACE is 1, flush, or ring.
+// 1 and flush write every event. ring stores a fixed in-memory log and dumps
+// it once when the oldest present job stays VK_NOT_READY for 3s.
+// recorded-submit means a matching vkQueueSubmit was logged. It does not mean
+// the GPU retired that signal. gpu=unqueried marks that per-event record.
+// A timeline counter in the dump is a separate vkGetSemaphoreCounterValue.
+enum class SyncMode { Off, Flush, Ring };
+struct SemState {
+  uint64_t epoch = 0;
+  uint64_t generation = 0;
+  uint64_t signalSeq = 0;
+  VkQueue signalQueue = VK_NULL_HANDLE;
+  bool outstanding = false;
+  bool timeline = false;
+  bool alive = false;
+};
+// Taken at the submit. Later submits overwrite SemState, so the dump must not
+// re-read the map for these fields.
+struct SyncSemSnap {
+  uint64_t handle = 0;
+  uint64_t epoch = 0;
+  uint64_t generation = 0;
+  uint64_t value = 0;
+  uint64_t signalSeq = 0;
+  uint64_t signalQueue = 0;
+  uint8_t recorded = 0;
+  uint8_t timeline = 0;
+};
+constexpr uint32_t kSyncWaitCap = 4;
+constexpr uint32_t kSyncSignalCap = 4;
+constexpr uint32_t kSyncCbCap = 2;
+constexpr uint32_t kSyncImageCap = 4;
+constexpr uint32_t kSyncRingCap = 8192;
+struct SyncEvent {
+  uint64_t seq = 0;
+  const char *kind = nullptr;
+  int tid = 0;
+  uint32_t serial = 0;
+  uint64_t queue = 0;
+  uint64_t fence = 0;
+  uint64_t fenceGen = 0;
+  uint32_t cbCount = 0;
+  uint8_t cbClipped = 0;
+  uint64_t cb[kSyncCbCap]{};
+  uint64_t cbGen[kSyncCbCap]{};
+  uint32_t waitCount = 0;
+  uint8_t waitClipped = 0;
+  SyncSemSnap waits[kSyncWaitCap]{};
+  uint32_t signalCount = 0;
+  uint8_t signalClipped = 0;
+  SyncSemSnap signals[kSyncSignalCap]{};
+  uint32_t imageCount = 0;
+  uint8_t imagesClipped = 0;
+  uint32_t images[kSyncImageCap]{};
+};
+static_assert(std::is_trivially_copyable_v<SyncEvent>);
+std::mutex syncMutex;
+std::unordered_map<uint64_t, SemState> syncSemaphores;
+std::unordered_map<uint64_t, uint64_t> syncFences;
+std::unordered_map<uint64_t, uint64_t> syncCommands;
+std::atomic<uint64_t> syncSeq{0};
+std::atomic<uint32_t> syncLines{0};
+std::once_flag syncOnce;
+SyncMode syncMode = SyncMode::Off;
+bool syncFlushHeader = false;
+bool syncDumped = false;
+uint32_t syncRingPos = 0;
+uint32_t syncRingCount = 0;
+uint64_t syncRingTotal = 0;
+SyncEvent syncRing[kSyncRingCap];
+SyncEvent syncDumpStorage[kSyncRingCap];
+thread_local const char *syncKind = "guest";
+thread_local uint64_t lastSyncSeq = 0;
+thread_local uint32_t syncImageCount = 0;
+thread_local uint32_t syncImages[8]{};
+constexpr uint32_t kSyncLineCap = 20000;
+bool SyncTraceOn() {
+  std::call_once(syncOnce, [] {
+    const char *env = std::getenv("VEXA_X11_SYNC_TRACE");
+    if (env && (std::strcmp(env, "1") == 0 || std::strcmp(env, "flush") == 0))
+      syncMode = SyncMode::Flush;
+    else if (env && std::strcmp(env, "ring") == 0)
+      syncMode = SyncMode::Ring;
+  });
+  return syncMode != SyncMode::Off;
+}
+bool SyncRingOn() {
+  return SyncTraceOn() && syncMode == SyncMode::Ring;
+}
+int SyncTid() {
+  thread_local int tid = static_cast<int>(gettid());
+  return tid;
+}
+void SyncRingPush(const SyncEvent &event) {
+  syncRing[syncRingPos] = event;
+  syncRingPos = (syncRingPos + 1) % kSyncRingCap;
+  if (syncRingCount < kSyncRingCap)
+    ++syncRingCount;
+  ++syncRingTotal;
+}
+uint64_t HandleKey(const void *handle) {
+  return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle));
+}
+void SyncEmit(const std::string &line) {
+  const uint32_t n = syncLines.fetch_add(1);
+  if (n < kSyncLineCap)
+    WsiLog("%s\n", line.c_str());
+  else if (n == kSyncLineCap)
+    WsiLog("[VEXA][X11-WSI] sync truncated at %u\n", kSyncLineCap);
+}
+struct SyncKind {
+  const char *prev;
+  explicit SyncKind(const char *kind) : prev(syncKind) { syncKind = kind; }
+  ~SyncKind() { syncKind = prev; }
+};
+struct SyncImages {
+  uint32_t prev;
+  explicit SyncImages(uint32_t image) : prev(syncImageCount) {
+    syncImages[0] = image;
+    syncImageCount = 1;
+  }
+  SyncImages(const uint32_t *images, uint32_t count) : prev(syncImageCount) {
+    syncImageCount = std::min(count, 8u);
+    for (uint32_t n = 0; n < syncImageCount; ++n)
+      syncImages[n] = images[n];
+  }
+  ~SyncImages() { syncImageCount = prev; }
+};
+void TimelineValues(const void *next, const uint64_t *&waitValues, uint32_t &waitCount,
+                    const uint64_t *&signalValues, uint32_t &signalCount) {
+  waitValues = nullptr;
+  signalValues = nullptr;
+  waitCount = 0;
+  signalCount = 0;
+  for (auto s = reinterpret_cast<const VkBaseInStructure *>(next); s; s = s->pNext) {
+    if (s->sType != VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO)
+      continue;
+    auto info = reinterpret_cast<const VkTimelineSemaphoreSubmitInfo *>(s);
+    waitValues = info->pWaitSemaphoreValues;
+    waitCount = info->waitSemaphoreValueCount;
+    signalValues = info->pSignalSemaphoreValues;
+    signalCount = info->signalSemaphoreValueCount;
+  }
+}
+void NoteFlushHeader() {
+  if (syncFlushHeader)
+    return;
+  syncFlushHeader = true;
+  WsiLog("[VEXA][X11-WSI] sync source=recorded-vkQueueSubmit gpu-completion=not-implied\n");
+}
+// Caller holds syncMutex. Lifetime events are not GPU completions.
+void RecordLifetimeLocked(const char *kind, uint64_t handle, uint64_t epoch, bool timeline) {
+  if (syncMode == SyncMode::Ring) {
+    SyncEvent event{};
+    event.seq = ++syncSeq;
+    event.kind = kind;
+    event.tid = SyncTid();
+    event.signalCount = 1;
+    event.signals[0].handle = handle;
+    event.signals[0].epoch = epoch;
+    event.signals[0].timeline = timeline ? 1 : 0;
+    SyncRingPush(event);
+    return;
+  }
+  NoteFlushHeader();
+  char buf[192];
+  std::snprintf(buf, sizeof(buf), "[VEXA][X11-WSI] sync kind=%s handle=0x%llx epoch=%llu timeline=%d",
+                kind, static_cast<unsigned long long>(handle), static_cast<unsigned long long>(epoch),
+                timeline ? 1 : 0);
+  SyncEmit(buf);
+}
+void LogSyncBatch(VkQueue queue, VkFence fence, const VkSemaphore *waits, const uint64_t *waitValues,
+                  uint32_t waitCount, const VkCommandBuffer *commands, uint32_t commandCount,
+                  const VkSemaphore *signals, const uint64_t *signalValues, uint32_t signalCount) {
+  if (!SyncTraceOn())
+    return;
+  std::lock_guard lock(syncMutex);
+  const bool ring = syncMode == SyncMode::Ring;
+  const uint64_t seq = ++syncSeq;
+  lastSyncSeq = seq;
+  SyncEvent event{};
+  std::string line;
+  char buf[320];
+  if (ring) {
+    event.seq = seq;
+    event.kind = syncKind ? syncKind : "guest";
+    event.tid = SyncTid();
+    event.queue = HandleKey(queue);
+    event.imageCount = syncImageCount;
+    event.imagesClipped = syncImageCount > kSyncImageCap ? 1 : 0;
+    const uint32_t imageStore = std::min(syncImageCount, kSyncImageCap);
+    for (uint32_t n = 0; n < imageStore; ++n)
+      event.images[n] = syncImages[n];
+  } else {
+    NoteFlushHeader();
+    line = "[VEXA][X11-WSI] sync seq=" + std::to_string(seq) + " kind=";
+    line += syncKind ? syncKind : "guest";
+    std::snprintf(buf, sizeof(buf), " queue=0x%llx", static_cast<unsigned long long>(HandleKey(queue)));
+    line += buf;
+  }
+  if (!fence) {
+    if (!ring)
+      line += " fence=-";
+  } else {
+    const uint64_t key = HandleKey(fence);
+    const uint64_t gen = ++syncFences[key];
+    if (ring) {
+      event.fence = key;
+      event.fenceGen = gen;
+    } else {
+      std::snprintf(buf, sizeof(buf), " fence=0x%llx:g%llu", static_cast<unsigned long long>(key),
+                    static_cast<unsigned long long>(gen));
+      line += buf;
+    }
+  }
+  if (!ring)
+    line += " cb=";
+  if (!commandCount || !commands) {
+    if (!ring)
+      line += "-";
+  } else {
+    if (ring) {
+      event.cbCount = commandCount;
+      event.cbClipped = commandCount > kSyncCbCap ? 1 : 0;
+    }
+    for (uint32_t n = 0; n < commandCount; ++n) {
+      const uint64_t key = HandleKey(commands[n]);
+      const uint64_t gen = ++syncCommands[key];
+      if (ring) {
+        if (n < kSyncCbCap) {
+          event.cb[n] = key;
+          event.cbGen[n] = gen;
+        }
+      } else {
+        std::snprintf(buf, sizeof(buf), "%s0x%llx:g%llu", n ? "," : "", static_cast<unsigned long long>(key),
+                      static_cast<unsigned long long>(gen));
+        line += buf;
+      }
+    }
+  }
+  if (!ring)
+    line += " wait=";
+  if (!waitCount || !waits) {
+    if (!ring)
+      line += "-";
+  } else {
+    if (ring) {
+      event.waitCount = waitCount;
+      event.waitClipped = waitCount > kSyncWaitCap ? 1 : 0;
+    }
+    for (uint32_t n = 0; n < waitCount; ++n) {
+      const uint64_t key = HandleKey(waits[n]);
+      const uint64_t value = waitValues ? waitValues[n] : 0;
+      auto &sem = syncSemaphores[key];
+      const bool timelineWait = sem.timeline || value != 0;
+      const bool recorded = timelineWait ? sem.signalSeq != 0 && sem.generation >= value : sem.outstanding;
+      if (ring) {
+        if (n < kSyncWaitCap) {
+          auto &snap = event.waits[n];
+          snap.handle = key;
+          snap.epoch = sem.epoch;
+          snap.generation = sem.generation;
+          snap.value = value;
+          snap.signalSeq = sem.signalSeq;
+          snap.signalQueue = HandleKey(sem.signalQueue);
+          snap.recorded = recorded ? 1 : 0;
+          snap.timeline = timelineWait ? 1 : 0;
+        }
+      } else {
+        std::snprintf(buf, sizeof(buf),
+                      "%s0x%llx:e%llu:g%llu:v%llu:sig%llu@q0x%llx:%s gpu=unqueried", n ? "," : "",
+                      static_cast<unsigned long long>(key), static_cast<unsigned long long>(sem.epoch),
+                      static_cast<unsigned long long>(sem.generation), static_cast<unsigned long long>(value),
+                      static_cast<unsigned long long>(sem.signalSeq),
+                      static_cast<unsigned long long>(HandleKey(sem.signalQueue)),
+                      recorded ? "recorded-submit" : "no-recorded-submit");
+        line += buf;
+      }
+      if (!sem.timeline && !value)
+        sem.outstanding = false;
+    }
+  }
+  if (!ring)
+    line += " signal=";
+  if (!signalCount || !signals) {
+    if (!ring)
+      line += "-";
+  } else {
+    if (ring) {
+      event.signalCount = signalCount;
+      event.signalClipped = signalCount > kSyncSignalCap ? 1 : 0;
+    }
+    for (uint32_t n = 0; n < signalCount; ++n) {
+      const uint64_t key = HandleKey(signals[n]);
+      const uint64_t value = signalValues ? signalValues[n] : 0;
+      auto &sem = syncSemaphores[key];
+      if (value) {
+        sem.timeline = true;
+        sem.generation = value;
+        sem.outstanding = false;
+      } else {
+        sem.generation += 1;
+        sem.outstanding = true;
+      }
+      sem.signalSeq = seq;
+      sem.signalQueue = queue;
+      if (ring) {
+        if (n < kSyncSignalCap) {
+          auto &snap = event.signals[n];
+          snap.handle = key;
+          snap.epoch = sem.epoch;
+          snap.generation = sem.generation;
+          snap.value = value;
+          snap.signalSeq = seq;
+          snap.signalQueue = HandleKey(queue);
+          snap.recorded = 1;
+          snap.timeline = sem.timeline ? 1 : 0;
+        }
+      } else {
+        std::snprintf(buf, sizeof(buf), "%s0x%llx:e%llu:g%llu:v%llu source=recorded-submit gpu=unqueried",
+                      n ? "," : "", static_cast<unsigned long long>(key),
+                      static_cast<unsigned long long>(sem.epoch), static_cast<unsigned long long>(sem.generation),
+                      static_cast<unsigned long long>(value));
+        line += buf;
+      }
+    }
+  }
+  if (!ring && syncImageCount) {
+    line += " images=";
+    for (uint32_t n = 0; n < syncImageCount; ++n) {
+      std::snprintf(buf, sizeof(buf), "%s%u", n ? "," : "", syncImages[n]);
+      line += buf;
+    }
+  }
+  if (ring)
+    SyncRingPush(event);
+  else
+    SyncEmit(line);
+}
+void LogSubmitInfo(VkQueue queue, VkFence fence, const VkSubmitInfo *info) {
+  const uint64_t *waitValues = nullptr;
+  const uint64_t *signalValues = nullptr;
+  uint32_t waitValueCount = 0;
+  uint32_t signalValueCount = 0;
+  if (info)
+    TimelineValues(info->pNext, waitValues, waitValueCount, signalValues, signalValueCount);
+  const uint32_t waits = info ? info->waitSemaphoreCount : 0;
+  const uint32_t signals = info ? info->signalSemaphoreCount : 0;
+  LogSyncBatch(queue, fence, info ? info->pWaitSemaphores : nullptr,
+               waitValues && waitValueCount == waits ? waitValues : nullptr, waits,
+               info ? info->pCommandBuffers : nullptr, info ? info->commandBufferCount : 0,
+               info ? info->pSignalSemaphores : nullptr,
+               signalValues && signalValueCount == signals ? signalValues : nullptr, signals);
+}
+bool SemaphoreIsTimeline(const VkSemaphoreCreateInfo *info) {
+  if (!info)
+    return false;
+  for (auto s = reinterpret_cast<const VkBaseInStructure *>(info->pNext); s; s = s->pNext) {
+    if (s->sType != VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO)
+      continue;
+    return reinterpret_cast<const VkSemaphoreTypeCreateInfo *>(s)->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE;
+  }
+  return false;
+}
 void *library = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
 template <typename T> T Load(const char *name) {
   return reinterpret_cast<T>(dlsym(library, name));
 }
 #define FN(n) Load<PFN_##n>(#n)
+VkResult CreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo *info,
+                         const VkAllocationCallbacks *alloc, VkSemaphore *out) {
+  const VkResult result = FN(vkCreateSemaphore)(device, info, alloc, out);
+  if (result != VK_SUCCESS || !out || !*out || !SyncTraceOn())
+    return result;
+  std::lock_guard lock(syncMutex);
+  auto &sem = syncSemaphores[HandleKey(*out)];
+  sem.epoch += 1;
+  sem.generation = 0;
+  sem.signalSeq = 0;
+  sem.signalQueue = VK_NULL_HANDLE;
+  sem.outstanding = false;
+  sem.timeline = SemaphoreIsTimeline(info);
+  sem.alive = true;
+  RecordLifetimeLocked("sem-create", HandleKey(*out), sem.epoch, sem.timeline);
+  return result;
+}
+void DestroySemaphore(VkDevice device, VkSemaphore semaphore, const VkAllocationCallbacks *alloc) {
+  if (semaphore && SyncTraceOn()) {
+    std::lock_guard lock(syncMutex);
+    auto &sem = syncSemaphores[HandleKey(semaphore)];
+    RecordLifetimeLocked("sem-destroy", HandleKey(semaphore), sem.epoch, sem.timeline);
+    sem.outstanding = false;
+    sem.signalSeq = 0;
+    sem.alive = false;
+  }
+  FN(vkDestroySemaphore)(device, semaphore, alloc);
+}
 PresentFence::~PresentFence() {
   if (fence) FN(vkDestroyFence)(device, fence, nullptr);
 }
@@ -96,13 +535,57 @@ std::shared_ptr<QueueState> Queue(VkQueue queue) {
 VkResult Submit(VkQueue queue, uint32_t count, const VkSubmitInfo *info, VkFence fence) {
   auto state = Queue(queue);
   std::lock_guard lock(state->mutex);
-  return FN(vkQueueSubmit)(queue, count, info, fence);
+  const VkResult result = FN(vkQueueSubmit)(queue, count, info, fence);
+  if (result == VK_SUCCESS && SyncTraceOn()) {
+    if (!count || !info)
+      LogSyncBatch(queue, fence, nullptr, nullptr, 0, nullptr, 0, nullptr, nullptr, 0);
+    else
+      for (uint32_t n = 0; n < count; ++n)
+        LogSubmitInfo(queue, n + 1 == count ? fence : VK_NULL_HANDLE, info + n);
+  }
+  return result;
+}
+void LogSubmit2(VkQueue queue, VkFence fence, const VkSubmitInfo2 *info) {
+  if (!info) {
+    LogSyncBatch(queue, fence, nullptr, nullptr, 0, nullptr, 0, nullptr, nullptr, 0);
+    return;
+  }
+  std::vector<VkSemaphore> waits(info->waitSemaphoreInfoCount);
+  std::vector<uint64_t> waitValues(info->waitSemaphoreInfoCount);
+  std::vector<VkCommandBuffer> commands(info->commandBufferInfoCount);
+  std::vector<VkSemaphore> signals(info->signalSemaphoreInfoCount);
+  std::vector<uint64_t> signalValues(info->signalSemaphoreInfoCount);
+  for (uint32_t n = 0; n < info->waitSemaphoreInfoCount && info->pWaitSemaphoreInfos; ++n) {
+    waits[n] = info->pWaitSemaphoreInfos[n].semaphore;
+    waitValues[n] = info->pWaitSemaphoreInfos[n].value;
+  }
+  for (uint32_t n = 0; n < info->commandBufferInfoCount && info->pCommandBufferInfos; ++n)
+    commands[n] = info->pCommandBufferInfos[n].commandBuffer;
+  for (uint32_t n = 0; n < info->signalSemaphoreInfoCount && info->pSignalSemaphoreInfos; ++n) {
+    signals[n] = info->pSignalSemaphoreInfos[n].semaphore;
+    signalValues[n] = info->pSignalSemaphoreInfos[n].value;
+  }
+  LogSyncBatch(queue, fence, waits.empty() ? nullptr : waits.data(),
+               waitValues.empty() ? nullptr : waitValues.data(), info->waitSemaphoreInfoCount,
+               commands.empty() ? nullptr : commands.data(), info->commandBufferInfoCount,
+               signals.empty() ? nullptr : signals.data(),
+               signalValues.empty() ? nullptr : signalValues.data(), info->signalSemaphoreInfoCount);
 }
 VkResult Submit2Impl(VkQueue queue, uint32_t count, const VkSubmitInfo2 *info, VkFence fence, bool khr) {
   auto state = Queue(queue);
   std::lock_guard lock(state->mutex);
   auto fn = khr ? reinterpret_cast<PFN_vkQueueSubmit2>(FN(vkQueueSubmit2KHR)) : FN(vkQueueSubmit2);
-  return fn ? fn(queue, count, info, fence) : VK_ERROR_EXTENSION_NOT_PRESENT;
+  if (!fn)
+    return VK_ERROR_EXTENSION_NOT_PRESENT;
+  const VkResult result = fn(queue, count, info, fence);
+  if (result == VK_SUCCESS && SyncTraceOn()) {
+    if (!count || !info)
+      LogSyncBatch(queue, fence, nullptr, nullptr, 0, nullptr, 0, nullptr, nullptr, 0);
+    else
+      for (uint32_t n = 0; n < count; ++n)
+        LogSubmit2(queue, n + 1 == count ? fence : VK_NULL_HANDLE, info + n);
+  }
+  return result;
 }
 VkResult Submit2(VkQueue q, uint32_t n, const VkSubmitInfo2 *info, VkFence f) {
   return Submit2Impl(q, n, info, f, false);
@@ -113,7 +596,28 @@ VkResult Submit2KHR(VkQueue q, uint32_t n, const VkSubmitInfo2 *info, VkFence f)
 VkResult BindSparse(VkQueue queue, uint32_t count, const VkBindSparseInfo *info, VkFence fence) {
   auto state = Queue(queue);
   std::lock_guard lock(state->mutex);
-  return FN(vkQueueBindSparse)(queue, count, info, fence);
+  const VkResult result = FN(vkQueueBindSparse)(queue, count, info, fence);
+  if (result == VK_SUCCESS && SyncTraceOn()) {
+    SyncKind kind("sparse");
+    if (!count || !info) {
+      LogSyncBatch(queue, fence, nullptr, nullptr, 0, nullptr, 0, nullptr, nullptr, 0);
+    } else {
+      for (uint32_t n = 0; n < count; ++n) {
+        const uint64_t *waitValues = nullptr;
+        const uint64_t *signalValues = nullptr;
+        uint32_t waitValueCount = 0;
+        uint32_t signalValueCount = 0;
+        TimelineValues(info[n].pNext, waitValues, waitValueCount, signalValues, signalValueCount);
+        const uint32_t waits = info[n].waitSemaphoreCount;
+        const uint32_t signals = info[n].signalSemaphoreCount;
+        LogSyncBatch(queue, n + 1 == count ? fence : VK_NULL_HANDLE, info[n].pWaitSemaphores,
+                     waitValues && waitValueCount == waits ? waitValues : nullptr, waits, nullptr, 0,
+                     info[n].pSignalSemaphores,
+                     signalValues && signalValueCount == signals ? signalValues : nullptr, signals);
+      }
+    }
+  }
+  return result;
 }
 VkResult QueueIdle(VkQueue queue) {
   auto state = Queue(queue);
@@ -136,8 +640,39 @@ VkResult DeviceIdle(VkDevice device) {
 }
 template <class H, class P> H Handle(P *p) { return (H)(uintptr_t)p; }
 VkResult Fail(const char *why, VkResult code = VK_ERROR_FEATURE_NOT_PRESENT) {
-  fprintf(stderr, "[VEXA][X11-WSI] %s\n", why);
+  WsiLog( "[VEXA][X11-WSI] %s\n", why);
   return code;
+}
+VkResult Reject(const char *field) {
+  char why[96];
+  std::snprintf(why, sizeof(why), "%s unsupported", field);
+  return Fail(why);
+}
+VkResult RejectValue(const char *field, long long value) {
+  char why[96];
+  std::snprintf(why, sizeof(why), "%s %lld unsupported", field, value);
+  return Fail(why);
+}
+VkResult RejectSType(VkStructureType type) {
+  char why[64];
+  std::snprintf(why, sizeof(why), "sType %d unsupported", static_cast<int>(type));
+  return Fail(why);
+}
+// DXVK waits on a present fence unless the result is device-lost or OOM.
+// OUT_OF_DATE and SURFACE_LOST still signal.
+bool PresentSignalsFence(VkResult result) {
+  return result != VK_ERROR_DEVICE_LOST &&
+         result != VK_ERROR_OUT_OF_DEVICE_MEMORY &&
+         result != VK_ERROR_OUT_OF_HOST_MEMORY;
+}
+void SignalPresentFence(VkQueue queue, VkFence fence) {
+  if (!fence) return;
+  SyncKind kind("present-fence");
+  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  const VkResult result = Submit(queue, 1, &submit, fence);
+  if (result != VK_SUCCESS)
+    WsiLog( "[VEXA][X11-WSI] present fence signal failed: %d\n",
+            static_cast<int>(result));
 }
 void Wake(Swapchain &s) {
   uint64_t one = 1;
@@ -147,6 +682,259 @@ void LatchError(Swapchain &s, VkResult error) {
   if (s.deferredError == VK_SUCCESS || error == VK_ERROR_DEVICE_LOST)
     s.deferredError = error;
   s.changed.notify_all();
+}
+std::string FormatSyncEvent(const SyncEvent &event) {
+  char buf[320];
+  std::string line = "[VEXA][X11-WSI] sync";
+  std::snprintf(buf, sizeof(buf), " seq=%llu kind=%s tid=%d", static_cast<unsigned long long>(event.seq),
+                event.kind ? event.kind : "?", event.tid);
+  line += buf;
+  const bool lifetime = event.kind && (std::strcmp(event.kind, "sem-create") == 0 ||
+                                       std::strcmp(event.kind, "sem-destroy") == 0);
+  if (lifetime) {
+    const auto &snap = event.signals[0];
+    std::snprintf(buf, sizeof(buf),
+                  " handle=0x%llx epoch=%llu timeline=%u source=recorded-%s gpu-completion=not-implied",
+                  static_cast<unsigned long long>(snap.handle), static_cast<unsigned long long>(snap.epoch),
+                  snap.timeline,
+                  std::strcmp(event.kind, "sem-create") == 0 ? "vkCreateSemaphore" : "vkDestroySemaphore");
+    line += buf;
+    return line;
+  }
+  if (event.kind && std::strcmp(event.kind, "enqueued") == 0) {
+    std::snprintf(buf, sizeof(buf),
+                  " image=%u serial=%u source=recorded-present-enqueue gpu-completion=not-implied",
+                  event.imageCount ? event.images[0] : 0, event.serial);
+    line += buf;
+    return line;
+  }
+  std::snprintf(buf, sizeof(buf), " queue=0x%llx", static_cast<unsigned long long>(event.queue));
+  line += buf;
+  if (!event.fence)
+    line += " fence=-";
+  else {
+    std::snprintf(buf, sizeof(buf), " fence=0x%llx:g%llu", static_cast<unsigned long long>(event.fence),
+                  static_cast<unsigned long long>(event.fenceGen));
+    line += buf;
+  }
+  line += " cb=";
+  if (!event.cbCount) {
+    line += "-";
+  } else {
+    const uint32_t shown = std::min(event.cbCount, kSyncCbCap);
+    for (uint32_t n = 0; n < shown; ++n) {
+      std::snprintf(buf, sizeof(buf), "%s0x%llx:g%llu", n ? "," : "", static_cast<unsigned long long>(event.cb[n]),
+                    static_cast<unsigned long long>(event.cbGen[n]));
+      line += buf;
+    }
+    if (event.cbClipped) {
+      std::snprintf(buf, sizeof(buf), " clipped total=%u", event.cbCount);
+      line += buf;
+    }
+  }
+  line += " wait=";
+  if (!event.waitCount) {
+    line += "-";
+  } else {
+    const uint32_t shown = std::min(event.waitCount, kSyncWaitCap);
+    for (uint32_t n = 0; n < shown; ++n) {
+      const auto &snap = event.waits[n];
+      std::snprintf(buf, sizeof(buf), "%s0x%llx:e%llu:g%llu:v%llu:sig%llu@q0x%llx:%s gpu=unqueried", n ? "," : "",
+                    static_cast<unsigned long long>(snap.handle), static_cast<unsigned long long>(snap.epoch),
+                    static_cast<unsigned long long>(snap.generation), static_cast<unsigned long long>(snap.value),
+                    static_cast<unsigned long long>(snap.signalSeq), static_cast<unsigned long long>(snap.signalQueue),
+                    snap.recorded ? "recorded-submit" : "no-recorded-submit");
+      line += buf;
+    }
+    if (event.waitClipped) {
+      std::snprintf(buf, sizeof(buf), " clipped total=%u", event.waitCount);
+      line += buf;
+    }
+  }
+  line += " signal=";
+  if (!event.signalCount) {
+    line += "-";
+  } else {
+    const uint32_t shown = std::min(event.signalCount, kSyncSignalCap);
+    for (uint32_t n = 0; n < shown; ++n) {
+      const auto &snap = event.signals[n];
+      std::snprintf(buf, sizeof(buf), "%s0x%llx:e%llu:g%llu:v%llu source=recorded-submit gpu=unqueried",
+                    n ? "," : "", static_cast<unsigned long long>(snap.handle),
+                    static_cast<unsigned long long>(snap.epoch), static_cast<unsigned long long>(snap.generation),
+                    static_cast<unsigned long long>(snap.value));
+      line += buf;
+    }
+    if (event.signalClipped) {
+      std::snprintf(buf, sizeof(buf), " clipped total=%u", event.signalCount);
+      line += buf;
+    }
+  }
+  if (event.imageCount) {
+    line += " images=";
+    const uint32_t shown = std::min(event.imageCount, kSyncImageCap);
+    for (uint32_t n = 0; n < shown; ++n) {
+      std::snprintf(buf, sizeof(buf), "%s%u", n ? "," : "", event.images[n]);
+      line += buf;
+    }
+    if (event.imagesClipped) {
+      std::snprintf(buf, sizeof(buf), " clipped total=%u", event.imageCount);
+      line += buf;
+    }
+  }
+  line += " source=recorded-vkQueueSubmit gpu-completion=not-implied";
+  return line;
+}
+struct SyncDumpWriter {
+  uint32_t lines = 0;
+  void Write(const std::string &line) {
+    std::fputs(line.c_str(), stderr);
+    std::fputc('\n', stderr);
+    if ((++lines % 64) == 0)
+      std::fflush(stderr);
+  }
+  ~SyncDumpWriter() { std::fflush(stderr); }
+};
+void DumpSyncRing(VkDevice device, long long ageMs, uint32_t frontImage, uint32_t frontSerial) {
+  if (!SyncRingOn())
+    return;
+  constexpr uint32_t kTimelineCap = 64;
+  struct TimelineSnap {
+    uint64_t handle;
+    uint64_t epoch;
+    uint64_t generation;
+    uint64_t signalSeq;
+  };
+  TimelineSnap timelines[kTimelineCap];
+  uint32_t timelineCount = 0;
+  int timelineClipped = 0;
+  uint32_t kept = 0;
+  uint64_t total = 0;
+  int wrapped = 0;
+  {
+    std::lock_guard lock(syncMutex);
+    if (syncDumped)
+      return;
+    syncDumped = true;
+    kept = syncRingCount;
+    total = syncRingTotal;
+    wrapped = syncRingTotal > kSyncRingCap ? 1 : 0;
+    if (kept) {
+      const uint32_t start = syncRingCount < kSyncRingCap ? 0 : syncRingPos;
+      const uint32_t first = std::min(kept, kSyncRingCap - start);
+      std::memcpy(syncDumpStorage, syncRing + start, first * sizeof(SyncEvent));
+      if (first < kept)
+        std::memcpy(syncDumpStorage + first, syncRing, (kept - first) * sizeof(SyncEvent));
+    }
+    for (const auto &item : syncSemaphores) {
+      const SemState &sem = item.second;
+      if (!sem.alive || !sem.timeline)
+        continue;
+      if (timelineCount >= kTimelineCap) {
+        timelineClipped = 1;
+        break;
+      }
+      auto &snap = timelines[timelineCount++];
+      snap.handle = item.first;
+      snap.epoch = sem.epoch;
+      snap.generation = sem.generation;
+      snap.signalSeq = sem.signalSeq;
+    }
+  }
+  SyncDumpWriter out;
+  char buf[640];
+  std::snprintf(buf, sizeof(buf),
+                "[VEXA][X11-WSI] sync ring dump source=recorded-vkQueueSubmit gpu-completion=not-implied kept=%u recorded-total=%llu wrapped=%d cap=%u front-image=%u front-serial=%u ageMs=%lld completion=1 completion-source=vkGetFenceStatus trigger=vk-not-ready-3000ms",
+                kept, static_cast<unsigned long long>(total), wrapped, kSyncRingCap, frontImage, frontSerial, ageMs);
+  out.Write(buf);
+  out.Write("[VEXA][X11-WSI] sync ring note=recorded-submit-is-a-logged-vkQueueSubmit-not-a-gpu-retirement");
+  for (uint32_t n = 0; n < kept; ++n)
+    out.Write(FormatSyncEvent(syncDumpStorage[n]));
+  std::fflush(stderr);
+  std::snprintf(buf, sizeof(buf),
+                "[VEXA][X11-WSI] sync timeline-counters source=vkGetSemaphoreCounterValue count=%u clipped=%d",
+                timelineCount, timelineClipped);
+  out.Write(buf);
+  auto getCounter = Load<PFN_vkGetSemaphoreCounterValue>("vkGetSemaphoreCounterValue");
+  if (!getCounter || !device) {
+    out.Write("[VEXA][X11-WSI] sync timeline-counters unavailable");
+    return;
+  }
+  // The ring is already flushed. try_lock avoids waiting on a submit that is
+  // blocked inside the ICD; skipping the query is safer than a data race.
+  std::vector<std::shared_ptr<QueueState>> states;
+  {
+    std::lock_guard lock(queuesMutex);
+    states.reserve(queues.size());
+    for (auto &item : queues)
+      if (item.second)
+        states.push_back(item.second);
+  }
+  std::sort(states.begin(), states.end());
+  std::vector<std::unique_lock<std::mutex>> locks;
+  bool busy = false;
+  for (auto &state : states) {
+    std::unique_lock<std::mutex> guard(state->mutex, std::try_to_lock);
+    if (!guard.owns_lock()) {
+      busy = true;
+      break;
+    }
+    locks.push_back(std::move(guard));
+  }
+  if (busy || states.empty()) {
+    locks.clear();
+    std::snprintf(buf, sizeof(buf),
+                  "[VEXA][X11-WSI] sync timeline-counters skipped queue-lock-busy=%d queues=%zu",
+                  busy ? 1 : 0, states.size());
+    out.Write(buf);
+    return;
+  }
+  for (uint32_t n = 0; n < timelineCount; ++n) {
+    const auto &snap = timelines[n];
+    auto semaphore = reinterpret_cast<VkSemaphore>(static_cast<uintptr_t>(snap.handle));
+    uint64_t counter = 0;
+    const VkResult result = getCounter(device, semaphore, &counter);
+    if (snap.signalSeq == 0) {
+      std::snprintf(buf, sizeof(buf),
+                    "[VEXA][X11-WSI] sync timeline handle=0x%llx epoch=%llu last-recorded-signal=none counter=%llu counter-result=%d source=vkGetSemaphoreCounterValue",
+                    static_cast<unsigned long long>(snap.handle), static_cast<unsigned long long>(snap.epoch),
+                    static_cast<unsigned long long>(result == VK_SUCCESS ? counter : 0), static_cast<int>(result));
+    } else if (result != VK_SUCCESS) {
+      std::snprintf(buf, sizeof(buf),
+                    "[VEXA][X11-WSI] sync timeline handle=0x%llx epoch=%llu last-recorded-signal-value=%llu signal-seq=%llu counter-result=%d source=vkGetSemaphoreCounterValue",
+                    static_cast<unsigned long long>(snap.handle), static_cast<unsigned long long>(snap.epoch),
+                    static_cast<unsigned long long>(snap.generation), static_cast<unsigned long long>(snap.signalSeq),
+                    static_cast<int>(result));
+    } else {
+      std::snprintf(buf, sizeof(buf),
+                    "[VEXA][X11-WSI] sync timeline handle=0x%llx epoch=%llu last-recorded-signal-value=%llu signal-seq=%llu counter=%llu gpu-reached-last-recorded=%s source=vkGetSemaphoreCounterValue",
+                    static_cast<unsigned long long>(snap.handle), static_cast<unsigned long long>(snap.epoch),
+                    static_cast<unsigned long long>(snap.generation), static_cast<unsigned long long>(snap.signalSeq),
+                    static_cast<unsigned long long>(counter), counter >= snap.generation ? "yes" : "no");
+    }
+    out.Write(buf);
+  }
+}
+// Read only after the existing completion fence signals, before this image
+// becomes reusable. No query WAIT bit, extra queue submit or device idle.
+void ReadReleaseProfile(Swapchain& s, Image& image) {
+  if (!image.releaseQueries) return;
+  struct Query { uint64_t value, available; } values[2]{};
+  const auto result = FN(vkGetQueryPoolResults)(s.device, image.releaseQueries,
+      0, 2, sizeof(values), values, sizeof(Query),
+      VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+  if (result != VK_SUCCESS || !values[0].available || !values[1].available) return;
+  const double us = TimestampDelta(values[0].value, values[1].value, s.timestampBits)
+      * double(s.timestampPeriod) / 1000.0;
+  s.gpuProfileTotalUs += us;
+  s.gpuProfileMaxUs = std::max(s.gpuProfileMaxUs, us);
+  if (++s.gpuProfileSamples == 120) {
+    WsiLog("[VEXA][GPU-PROFILE] scope=wsi-release samples=%u meanUs=%.3f maxUs=%.3f transport=%s extent=%ux%u source=gpu-timestamp\n",
+        s.gpuProfileSamples, s.gpuProfileTotalUs / s.gpuProfileSamples,
+        s.gpuProfileMaxUs, image.transportImage ? "bgra-rgba-blit" : "ownership",
+        image.extent.width, image.extent.height);
+    s.gpuProfileSamples = 0;
+    s.gpuProfileTotalUs = s.gpuProfileMaxUs = 0;
+  }
 }
 void PresentWorker(Swapchain &s) {
   bool connectionFailed = false;
@@ -168,32 +956,100 @@ void PresentWorker(Swapchain &s) {
                                      VK_TRUE, 1000000);
       if (r != VK_TIMEOUT) {
         std::string error;
+        if (r == VK_SUCCESS) ReadReleaseProfile(s, s.images[job.image]);
         if (r == VK_SUCCESS && !connectionFailed &&
             !s.connection.QueuePresent(s.window, s.images[job.image].pixmap,
                                        job.serial, error)) {
-          fprintf(stderr, "[VEXA][X11-WSI] present failed: %s\n",
+          WsiLog( "[VEXA][X11-WSI] present failed: %s\n",
                   error.c_str());
           connectionFailed = true;
         }
         if (r == VK_SUCCESS && connectionFailed) r = VK_ERROR_SURFACE_LOST_KHR;
-        std::lock_guard lock(s.stateMutex);
-        auto &i = s.images[job.image];
-        i.pending = false;
-        i.busy = r == VK_SUCCESS;
-        if (r != VK_SUCCESS) LatchError(s, r);
-        s.jobs.pop_front();
-        s.changed.notify_all();
+        const VkFence guest = job.guest;
+        {
+          std::lock_guard lock(s.stateMutex);
+          auto &i = s.images[job.image];
+          i.pending = false;
+          i.busy = r == VK_SUCCESS;
+          if (r != VK_SUCCESS) LatchError(s, r);
+          s.jobs.pop_front();
+          s.changed.notify_all();
+        }
+        if (guest && PresentSignalsFence(r)) SignalPresentFence(s.queue, guest);
       }
     }
     std::string error;
     if (!connectionFailed && !s.connection.PollEvents(haveJob ? 0 : UINT64_MAX,
                                                      s.wakeFd, error)) {
-      fprintf(stderr, "[VEXA][X11-WSI] event stream failed: %s\n", error.c_str());
+      WsiLog( "[VEXA][X11-WSI] event stream failed: %s\n", error.c_str());
       connectionFailed = true;
       std::lock_guard lock(s.stateMutex);
       LatchError(s, VK_ERROR_SURFACE_LOST_KHR);
     }
     if (connectionFailed) s.connection.Disconnect();
+    {
+      bool dumpRing = false;
+      long long dumpAge = 0;
+      uint32_t dumpImage = 0;
+      uint32_t dumpSerial = 0;
+      {
+        static std::atomic<int64_t> lastBeat{0};
+        std::lock_guard lock(s.stateMutex);
+        bool any = false;
+        for (auto &i : s.images) any |= i.busy || i.pending;
+        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (any && nowMs - lastBeat.load() >= 1000) {
+          lastBeat.store(nowMs);
+          std::string state;
+          for (auto &i : s.images) {
+            state += i.pending ? 'P' : '-';
+            state += i.busy ? 'B' : '-';
+            state += i.acquired ? 'A' : '-';
+            state += s.connection.IsIdle(i.pixmap) ? 'i' : 'x';
+            state += ' ';
+          }
+          char frontText[16] = "none";
+          char ageText[24] = "unqueried";
+          char completionText[16] = "unqueried";
+          char acquireText[16] = "unqueried";
+          char serialText[16] = "none";
+          if (!s.jobs.empty() && s.jobs.front().completion) {
+            const auto &front = s.jobs.front();
+            std::snprintf(frontText, sizeof(frontText), "%u", front.image);
+            std::snprintf(serialText, sizeof(serialText), "%u", front.serial);
+            const auto ageMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - front.queued)
+                                   .count();
+            std::snprintf(ageText, sizeof(ageText), "%lld", static_cast<long long>(ageMs));
+            // vkGetFenceStatus: 0 signaled, 1 VK_NOT_READY. VK_TIMEOUT (2) belongs
+            // to vkWaitForFences. -4 is VK_ERROR_DEVICE_LOST. Unqueried stays text
+            // because -1 is VK_ERROR_OUT_OF_HOST_MEMORY.
+            if (auto getStatus = FN(vkGetFenceStatus)) {
+              if (front.completion->fence)
+                std::snprintf(completionText, sizeof(completionText), "%d",
+                              static_cast<int>(getStatus(s.device, front.completion->fence)));
+              if (front.image < s.images.size() && s.images[front.image].acquireFence)
+                std::snprintf(acquireText, sizeof(acquireText), "%d",
+                              static_cast<int>(getStatus(s.device, s.images[front.image].acquireFence)));
+            }
+            // Ring mode only. Copy happens after this lock so the dump does not
+            // hold the swapchain mutex across the write.
+            if (std::strcmp(completionText, "1") == 0 && ageMs >= 3000 && SyncRingOn()) {
+              dumpRing = true;
+              dumpAge = ageMs;
+              dumpImage = front.image;
+              dumpSerial = front.serial;
+            }
+          }
+          WsiLog(
+                  "[VEXA][X11-WSI] worker jobs=%zu haveJob=%d images=%s front=%s serial=%s ageMs=%s completion=%s acquire=%s\n",
+                  s.jobs.size(), int(haveJob), state.c_str(), frontText, serialText, ageText,
+                  completionText, acquireText);
+        }
+      }
+      if (dumpRing)
+        DumpSyncRing(s.device, dumpAge, dumpImage, dumpSerial);
+    }
     {
       std::unique_lock lock(s.stateMutex);
       for (auto &i : s.images) {
@@ -246,14 +1102,24 @@ VkResult Support(VkPhysicalDevice p, uint32_t family, VkSurfaceKHR s,
   *out = family < n && (q[family].queueFlags & VK_QUEUE_GRAPHICS_BIT);
   return VK_SUCCESS;
 }
-VkResult Caps(VkPhysicalDevice, VkSurfaceKHR s, VkSurfaceCapabilitiesKHR *out) {
-  std::lock_guard lock(mutex);
-  if (!out || !surfaces.count(s))
-    return VK_ERROR_SURFACE_LOST_KHR;
+VkResult Caps(VkPhysicalDevice physical, VkSurfaceKHR s, VkSurfaceCapabilitiesKHR *out) {
+  uint32_t window;
+  {
+    std::lock_guard lock(mutex);
+    if (!out || !surfaces.count(s)) return VK_ERROR_SURFACE_LOST_KHR;
+    window = surfaces.at(s)->window;
+  }
+  // Xlib surfaces have a concrete extent. Wine's fullscreen scaler needs the
+  // real window size to distinguish the guest render mode from scanout size.
+  Vexa::X11::PresentConnection connection;
+  std::string error;
+  uint32_t width = 0, height = 0;
+  if (!connection.Connect("", error) || !connection.GetWindowSize(window, width, height, error))
+    return Fail(error.c_str(), VK_ERROR_SURFACE_LOST_KHR);
   *out = {};
   out->minImageCount = 2;
   out->maxImageCount = 4;
-  out->currentExtent = {UINT32_MAX, UINT32_MAX};
+  out->currentExtent = {width, height};
   out->minImageExtent = {1, 1};
   out->maxImageExtent = {8192, 8192};
   out->maxImageArrayLayers = 1;
@@ -263,6 +1129,13 @@ VkResult Caps(VkPhysicalDevice, VkSurfaceKHR s, VkSurfaceCapabilitiesKHR *out) {
   out->supportedUsageFlags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                              VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  // Wine's fullscreen scaler writes its replacement swapchain with compute.
+  // Advertise storage only when the native unorm presentation formats support it.
+  VkFormatProperties bgra{}, rgba{};
+  FN(vkGetPhysicalDeviceFormatProperties)(physical, VK_FORMAT_B8G8R8A8_UNORM, &bgra);
+  FN(vkGetPhysicalDeviceFormatProperties)(physical, VK_FORMAT_R8G8B8A8_UNORM, &rgba);
+  if ((bgra.optimalTilingFeatures & rgba.optimalTilingFeatures) & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)
+    out->supportedUsageFlags |= VK_IMAGE_USAGE_STORAGE_BIT;
   return VK_SUCCESS;
 }
 VkResult Formats(VkPhysicalDevice, VkSurfaceKHR surface, uint32_t *n,
@@ -271,8 +1144,8 @@ VkResult Formats(VkPhysicalDevice, VkSurfaceKHR surface, uint32_t *n,
   if (!surfaces.count(surface))
     return VK_ERROR_SURFACE_LOST_KHR;
   return Enumerate<VkSurfaceFormatKHR>(
-      {{VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
-       {VK_FORMAT_R8G8B8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}},
+      {{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
+       {VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}},
       n, out);
 }
 VkResult Modes(VkPhysicalDevice, VkSurfaceKHR surface, uint32_t *n,
@@ -292,8 +1165,16 @@ VkResult Ownership(Swapchain &s, Image &i, bool acquire) {
   result = FN(vkBeginCommandBuffer)(cmd, &begin);
   if (result != VK_SUCCESS)
     return result;
+  if (!acquire && i.releaseQueries) {
+    FN(vkCmdResetQueryPool)(cmd, i.releaseQueries, 0, 2);
+    FN(vkCmdWriteTimestamp)(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, i.releaseQueries, 0);
+  }
+  auto finishProfile = [&] {
+    if (!acquire && i.releaseQueries)
+      FN(vkCmdWriteTimestamp)(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, i.releaseQueries, 1);
+  };
   VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-  barrier.image = i.image;
+  barrier.image = i.transportImage ? i.transportImage : i.image;
   barrier.oldLayout = acquire && !i.initialized ? VK_IMAGE_LAYOUT_UNDEFINED
                                                 : VK_IMAGE_LAYOUT_GENERAL;
   barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -305,10 +1186,140 @@ VkResult Ownership(Swapchain &s, Image &i, bool acquire) {
   barrier.dstAccessMask =
       acquire ? (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT) : 0;
   barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  if (!acquire && i.transportImage) {
+    VkImageMemoryBarrier copy[3] = {barrier, barrier, barrier};
+    copy[0].image = i.image;
+    copy[0].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+    copy[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    copy[0].srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    copy[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    copy[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    copy[1].srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    copy[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    const uint32_t barrierCount = i.unormImage ? 3 : 2;
+    if (i.unormImage) {
+      copy[2].image = i.unormImage;
+      copy[2].oldLayout = i.unormInitialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED;
+      copy[2].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      copy[2].srcAccessMask = i.unormInitialized ? VK_ACCESS_MEMORY_READ_BIT : 0;
+      copy[2].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    }
+    for (auto &b : copy)
+      b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    FN(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
+                             0, nullptr, barrierCount, copy);
+    if (i.unormImage) {
+      // Blitting directly from sRGB to UNORM would decode its transfer curve.
+      // First preserve the encoded bits in a size-compatible UNORM image.
+      VkImageCopy raw{};
+      raw.srcSubresource = raw.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      raw.extent = i.extent;
+      FN(vkCmdCopyImage)(cmd, i.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         i.unormImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &raw);
+      auto ready = copy[2];
+      ready.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      ready.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+      ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      ready.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+      FN(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
+                               0, nullptr, 1, &ready);
+    }
+    VkImageBlit region{};
+    region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.srcOffsets[1] = region.dstOffsets[1] = {
+        static_cast<int32_t>(i.extent.width), static_cast<int32_t>(i.extent.height), 1};
+    // The ICD reports RGBA even for this BGRA AHB. A nearest blit converts the
+    // channels rather than reinterpreting their bytes (which swaps red/blue).
+    FN(vkCmdBlitImage)(cmd, i.unormImage ? i.unormImage : i.image,
+                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, i.transportImage,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
+    copy[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    copy[0].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    copy[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    copy[0].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    copy[1] = barrier;
+    copy[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    copy[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    if (i.unormImage) {
+      copy[2].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+      copy[2].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+      copy[2].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+      copy[2].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    }
+    FN(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr,
+                             0, nullptr, barrierCount, copy);
+    finishProfile();
+    result = FN(vkEndCommandBuffer)(cmd);
+    if (result == VK_SUCCESS && i.unormImage) i.unormInitialized = true;
+    return result;
+  }
   FN(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                            nullptr, 1, &barrier);
+  finishProfile();
   return FN(vkEndCommandBuffer)(cmd);
+}
+VkResult CheckSwapchainNext(const void *next) {
+  for (auto s = reinterpret_cast<const VkBaseInStructure *>(next); s;
+       s = s->pNext) {
+    if (s->sType == VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO) {
+      auto list = reinterpret_cast<const VkImageFormatListCreateInfo *>(s);
+      if (list->viewFormatCount && !list->pViewFormats) return Reject("format");
+      for (uint32_t i = 0; i < list->viewFormatCount; ++i) {
+        const VkFormat format = list->pViewFormats[i];
+        if (format != VK_FORMAT_B8G8R8A8_UNORM &&
+            format != VK_FORMAT_B8G8R8A8_SRGB)
+          return RejectValue("format", format);
+      }
+    } else if (s->sType ==
+               VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_EXT) {
+      auto modes =
+          reinterpret_cast<const VkSwapchainPresentModesCreateInfoEXT *>(s);
+      if (modes->presentModeCount && !modes->pPresentModes)
+        return Reject("presentMode");
+      for (uint32_t i = 0; i < modes->presentModeCount; ++i)
+        if (modes->pPresentModes[i] != VK_PRESENT_MODE_FIFO_KHR)
+          return RejectValue("presentMode", modes->pPresentModes[i]);
+    } else {
+      return RejectSType(s->sType);
+    }
+  }
+  return VK_SUCCESS;
+}
+VkResult CheckSwapchainCreate(const VkSwapchainCreateInfoKHR *info) {
+  const auto allowed = static_cast<VkSwapchainCreateFlagsKHR>(
+      VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR);
+  if (info->flags & ~allowed) return RejectValue("flags", info->flags);
+  if (info->imageArrayLayers != 1)
+    return RejectValue("imageArrayLayers", info->imageArrayLayers);
+  if (!info->imageUsage ||
+      (info->imageUsage &
+       ~(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_STORAGE_BIT)))
+    return RejectValue("imageUsage", info->imageUsage);
+  if (info->imageSharingMode != VK_SHARING_MODE_EXCLUSIVE)
+    return RejectValue("imageSharingMode", info->imageSharingMode);
+  if (info->presentMode != VK_PRESENT_MODE_FIFO_KHR)
+    return RejectValue("presentMode", info->presentMode);
+  if (info->preTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+    return RejectValue("preTransform", info->preTransform);
+  if (info->compositeAlpha != VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
+    return RejectValue("compositeAlpha", info->compositeAlpha);
+  if (info->imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+    return RejectValue("imageColorSpace", info->imageColorSpace);
+  if (info->imageFormat != VK_FORMAT_B8G8R8A8_UNORM &&
+      info->imageFormat != VK_FORMAT_B8G8R8A8_SRGB &&
+      info->imageFormat != VK_FORMAT_R8G8B8A8_UNORM)
+    return RejectValue("format", info->imageFormat);
+  if (info->minImageCount < 2 || info->minImageCount > 4)
+    return RejectValue("minImageCount", info->minImageCount);
+  if (!info->imageExtent.width || !info->imageExtent.height ||
+      info->imageExtent.width > 8192 || info->imageExtent.height > 8192)
+    return Reject("imageExtent");
+  return CheckSwapchainNext(info->pNext);
 }
 void Cleanup(Swapchain &s) {
   // The worker has drained all release submissions. Only an acquired image
@@ -323,6 +1334,8 @@ void Cleanup(Swapchain &s) {
     i.presentFence.reset();
     if (i.acquireFence)
       FN(vkDestroyFence)(s.device, i.acquireFence, nullptr);
+    if (i.releaseQueries)
+      FN(vkDestroyQueryPool)(s.device, i.releaseQueries, nullptr);
     if (i.busy)
       s.connection.WaitIdle(i.pixmap, UINT64_MAX, error);
     if (i.pixmap)
@@ -331,6 +1344,14 @@ void Cleanup(Swapchain &s) {
       FN(vkDestroyImage)(s.device, i.image, nullptr);
     if (i.memory)
       FN(vkFreeMemory)(s.device, i.memory, nullptr);
+    if (i.transportImage)
+      FN(vkDestroyImage)(s.device, i.transportImage, nullptr);
+    if (i.transportMemory)
+      FN(vkFreeMemory)(s.device, i.transportMemory, nullptr);
+    if (i.unormImage)
+      FN(vkDestroyImage)(s.device, i.unormImage, nullptr);
+    if (i.unormMemory)
+      FN(vkFreeMemory)(s.device, i.unormMemory, nullptr);
     if (i.buffer)
       AHardwareBuffer_release(i.buffer);
   }
@@ -346,27 +1367,35 @@ VkResult CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
     if (!deviceFamilies.count(device)) return Fail("No graphics queue registered");
     window = surfaces.at(info->surface)->window;
     family = deviceFamilies.at(device);
+    // Retirement takes effect even when replacement allocation fails. Keep
+    // acquired images and queued presents alive until normal destruction.
+    if (info->oldSwapchain) {
+      auto old = chains.find(info->oldSwapchain);
+      if (old == chains.end() || old->second->device != device ||
+          old->second->window != window)
+        return VK_ERROR_OUT_OF_DATE_KHR;
+      std::lock_guard stateLock(old->second->stateMutex);
+      if (old->second->retired) return VK_ERROR_OUT_OF_DATE_KHR;
+      old->second->retired = true;
+      old->second->changed.notify_all();
+    }
   }
-  if (info->pNext || info->flags || info->imageArrayLayers != 1 ||
-      !info->imageUsage ||
-      (info->imageUsage &
-       ~(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-         VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) ||
-      info->imageSharingMode != VK_SHARING_MODE_EXCLUSIVE ||
-      info->presentMode != VK_PRESENT_MODE_FIFO_KHR ||
-      info->preTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ||
-      info->compositeAlpha != VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ||
-      info->imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ||
-      (info->imageFormat != VK_FORMAT_R8G8B8A8_UNORM &&
-       info->imageFormat != VK_FORMAT_R8G8B8A8_SRGB) ||
-      info->minImageCount < 2 || info->minImageCount > 4 ||
-      !info->imageExtent.width || !info->imageExtent.height ||
-      info->imageExtent.width > 8192 || info->imageExtent.height > 8192)
-    return Fail("Unsupported swapchain parameters (FIFO RGBA exclusive only)");
+  if (const VkResult bad = CheckSwapchainCreate(info)) {
+    WsiLog("[VEXA][X11-WSI] rejected swapchain extent=%ux%u format=%u flags=0x%x usage=0x%x\n",
+           info->imageExtent.width, info->imageExtent.height, info->imageFormat, info->flags, info->imageUsage);
+    return bad;
+  }
   auto s = std::make_shared<Swapchain>();
   s->device = device;
   s->window = window;
   s->family = family;
+  if (GpuProfileEnabled()) {
+    std::lock_guard lock(mutex);
+    if (auto support = deviceTimestamps.find(device); support != deviceTimestamps.end()) {
+      s->timestampPeriod = support->second.period;
+      s->timestampBits = support->second.bits;
+    }
+  }
   FN(vkGetDeviceQueue)(device, s->family, 0, &s->queue);
   VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
   poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -389,6 +1418,17 @@ VkResult CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
   for (uint32_t n = 0; n < info->minImageCount; ++n) {
     s->images.emplace_back();
     auto &i = s->images.back();
+    i.extent = {info->imageExtent.width, info->imageExtent.height, 1};
+    if (s->timestampBits && s->timestampPeriod > 0) {
+      VkQueryPoolCreateInfo query{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+      query.queryType = VK_QUERY_TYPE_TIMESTAMP;
+      query.queryCount = 2;
+      const auto profileResult = FN(vkCreateQueryPool)(device, &query, nullptr, &i.releaseQueries);
+      if (profileResult != VK_SUCCESS) {
+        i.releaseQueries = VK_NULL_HANDLE;
+        WsiLog("[VEXA][GPU-PROFILE] timestamp allocation unavailable=%d\n", profileResult);
+      }
+    }
     i.presentFence = std::make_shared<PresentFence>();
     i.presentFence->device = device;
     result = FN(vkCreateFence)(device, &fenceInfo, nullptr, &i.presentFence->fence);
@@ -412,10 +1452,22 @@ VkResult CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
     desc.width = info->imageExtent.width;
     desc.height = info->imageExtent.height;
     desc.layers = 1;
-    desc.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
-    desc.usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
-                 AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
-    if (AHardwareBuffer_allocate(&desc, &i.buffer)) {
+    desc.format = 5; // HAL_PIXEL_FORMAT_BGRA_8888: pinned Xlorie expects BGRA content.
+    // Xlorie CPU present locks with CPU_READ_OFTEN|CPU_WRITE_OFTEN. That lock
+    // is legal only when allocate included the same bits. Default stays GPU-only.
+    uint64_t usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
+                     AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+    const char *cpuPresentEnv = std::getenv("VEXA_X11_CPU_PRESENT");
+    const bool cpuPresent = cpuPresentEnv && std::strcmp(cpuPresentEnv, "1") == 0;
+    if (cpuPresent)
+      usage |= static_cast<uint64_t>(AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN) |
+               static_cast<uint64_t>(AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN);
+    desc.usage = usage;
+    const int allocRc = AHardwareBuffer_allocate(&desc, &i.buffer);
+    WsiLog(
+                 "[VEXA][X11-WSI] ahb image=%u cpuPresent=%d usage=0x%llx alloc=%d\n",
+                 n, cpuPresent ? 1 : 0, static_cast<unsigned long long>(usage), allocRc);
+    if (allocRc) {
       result = Fail("AHB allocation failed", VK_ERROR_OUT_OF_DEVICE_MEMORY);
       break;
     }
@@ -434,12 +1486,23 @@ VkResult CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
     VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &ext};
     image.imageType = VK_IMAGE_TYPE_2D;
     image.format = info->imageFormat;
-    // AHB stores RGBA bytes; sRGB is a compatible image view interpretation.
-    // Mutable format permits the UNORM AHB backing and an sRGB render target.
-    if (image.format == VK_FORMAT_R8G8B8A8_SRGB &&
-        formatProperties.format == VK_FORMAT_R8G8B8A8_UNORM)
+    // AHB stores BGRA bytes, matching the pinned Xlorie presentation contract.
+    // UNORM and sRGB are views of that pair. DXVK keeps
+    // the swapchain format UNORM and sets MUTABLE_FORMAT; the format list is
+    // checked and then ignored.
+    const bool bgra = image.format == VK_FORMAT_B8G8R8A8_UNORM ||
+                      image.format == VK_FORMAT_B8G8R8A8_SRGB;
+    const bool copyTransport = bgra &&
+        formatProperties.format == VK_FORMAT_R8G8B8A8_UNORM;
+    if (copyTransport) {
+      image.format = formatProperties.format;
+    } else if (bgra && formatProperties.format == VK_FORMAT_B8G8R8A8_UNORM &&
+        (image.format == VK_FORMAT_B8G8R8A8_SRGB ||
+         (info->flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR)))
       image.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     else if (formatProperties.format != image.format) {
+      WsiLog("[VEXA][X11-WSI] AHB format mismatch requested=%u native=%u flags=0x%x usage=0x%x\n",
+             image.format, formatProperties.format, info->flags, info->imageUsage);
       result = VK_ERROR_FORMAT_NOT_SUPPORTED;
       break;
     }
@@ -448,12 +1511,15 @@ VkResult CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
     image.arrayLayers = 1;
     image.samples = VK_SAMPLE_COUNT_1_BIT;
     image.tiling = VK_IMAGE_TILING_OPTIMAL;
-    image.usage = info->imageUsage;
+    image.usage = copyTransport ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : info->imageUsage;
     image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     result = FN(vkCreateImage)(device, &image, nullptr, &i.image);
-    if (result != VK_SUCCESS)
+    if (result != VK_SUCCESS) {
+      WsiLog("[VEXA][X11-WSI] vkCreateImage failed=%d format=%u native=%u flags=0x%x usage=0x%x\n",
+             result, image.format, formatProperties.format, image.flags, image.usage);
       break;
+    }
     VkImportAndroidHardwareBufferInfoANDROID import{
         VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID};
     import.buffer = i.buffer;
@@ -474,6 +1540,38 @@ VkResult CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
     result = FN(vkBindImageMemory)(device, i.image, i.memory, 0);
     if (result != VK_SUCCESS)
       break;
+    if (copyTransport) {
+      i.transportImage = std::exchange(i.image, VK_NULL_HANDLE);
+      i.transportMemory = std::exchange(i.memory, VK_NULL_HANDLE);
+      i.extent = image.extent;
+      image.pNext = nullptr;
+      image.format = info->imageFormat;
+      image.flags = (info->flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR)
+          ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
+      image.usage = info->imageUsage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+      auto createLocal = [&](VkImage &handle, VkDeviceMemory &memory) {
+        auto rc = FN(vkCreateImage)(device, &image, nullptr, &handle);
+        if (rc != VK_SUCCESS) return rc;
+        VkMemoryRequirements requirements{};
+        FN(vkGetImageMemoryRequirements)(device, handle, &requirements);
+        if (!requirements.memoryTypeBits) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        VkMemoryAllocateInfo local{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        local.allocationSize = requirements.size;
+        local.memoryTypeIndex = __builtin_ctz(requirements.memoryTypeBits);
+        rc = FN(vkAllocateMemory)(device, &local, nullptr, &memory);
+        return rc == VK_SUCCESS ? FN(vkBindImageMemory)(device, handle, memory, 0) : rc;
+      };
+      result = createLocal(i.image, i.memory);
+      if (result != VK_SUCCESS) break;
+      if (info->imageFormat == VK_FORMAT_B8G8R8A8_SRGB) {
+        image.format = VK_FORMAT_B8G8R8A8_UNORM;
+        image.flags = 0;
+        image.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        result = createLocal(i.unormImage, i.unormMemory);
+        if (result != VK_SUCCESS) break;
+      }
+      WsiLog("[VEXA][X11-WSI] BGRA swapchain uses RGBA AHB transport copy image=%u\n", n);
+    }
     if (!s->connection.ImportHardwareBuffer(s->window, desc.width, desc.height,
                                             i.buffer, i.pixmap, error)) {
       result = Fail(error.c_str(), VK_ERROR_SURFACE_LOST_KHR);
@@ -563,6 +1661,11 @@ void RegisterDevice(VkPhysicalDevice p, VkDevice d,
     if (!created.flags && !deviceFamilies.count(d) && f < n &&
         (q[f].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
       deviceFamilies[d] = f;
+      if (GpuProfileEnabled() && q[f].timestampValidBits) {
+        VkPhysicalDeviceProperties properties{};
+        FN(vkGetPhysicalDeviceProperties)(p, &properties);
+        deviceTimestamps[d] = {properties.limits.timestampPeriod, q[f].timestampValidBits};
+      }
     }
   }
 }
@@ -570,6 +1673,7 @@ void DestroyDevice(VkDevice device, const VkAllocationCallbacks *alloc) {
   {
     std::lock_guard lock(mutex);
     deviceFamilies.erase(device);
+    deviceTimestamps.erase(device);
   }
   {
     std::lock_guard lock(queuesMutex);
@@ -626,7 +1730,7 @@ VkResult Acquire(VkDevice device, VkSwapchainKHR chain, uint64_t timeout,
   const auto deadline = timeout == UINT64_MAX || timeout >= uint64_t(maxNs)
       ? Clock::time_point::max() : now + std::chrono::nanoseconds(timeout);
   for (;;) {
-    if (s.destroyed) return VK_ERROR_OUT_OF_DATE_KHR;
+    if (s.destroyed || s.retired) return VK_ERROR_OUT_OF_DATE_KHR;
     if (s.deferredError != VK_SUCCESS) return s.deferredError;
     for (uint32_t n = 0; n < s.images.size(); ++n) {
       auto &i = s.images[n];
@@ -657,6 +1761,11 @@ VkResult Acquire(VkDevice device, VkSwapchainKHR chain, uint64_t timeout,
         return result;
       }
       i.acquireSubmitted = true;
+      if (SyncTraceOn()) {
+        SyncKind kind("acquire");
+        SyncImages image(n);
+        LogSubmitInfo(s.queue, i.acquireFence, &submit);
+      }
       // A private fence tracks command-buffer lifetime even if the caller
       // destroys/reuses its fence before destroying this swapchain.
       if (fence) {
@@ -668,6 +1777,11 @@ VkResult Acquire(VkDevice device, VkSwapchainKHR chain, uint64_t timeout,
           LatchError(s, result);
           return result;
         }
+        if (SyncTraceOn()) {
+          SyncKind kind("acquire-marker");
+          SyncImages image(n);
+          LogSubmitInfo(s.queue, fence, &signal);
+        }
       }
       i.acquired = true;
       i.initialized = true;
@@ -675,22 +1789,51 @@ VkResult Acquire(VkDevice device, VkSwapchainKHR chain, uint64_t timeout,
       return VK_SUCCESS;
     }
     if (!timeout) return VK_NOT_READY;
+    {
+      static std::atomic<uint32_t> waits{0};
+      if (waits.fetch_add(1) < 40) {
+        std::string state;
+        for (auto &i : s.images) { state += i.pending ? 'P' : '-'; state += i.busy ? 'B' : '-'; state += i.acquired ? 'A' : '-'; state += ' '; }
+        WsiLog( "[VEXA][X11-WSI] acquire waiting jobs=%zu images=%s\n", s.jobs.size(), state.c_str());
+      }
+    }
     if (deadline == Clock::time_point::max()) s.changed.wait(lock);
     else if (s.changed.wait_until(lock, deadline) == std::cv_status::timeout) {
       // Recheck state at the deadline: an IdleNotify may have raced expiry.
       if (s.deferredError != VK_SUCCESS) return s.deferredError;
-      if (s.destroyed) return VK_ERROR_OUT_OF_DATE_KHR;
+      if (s.destroyed || s.retired) return VK_ERROR_OUT_OF_DATE_KHR;
       const bool available = std::any_of(s.images.begin(), s.images.end(),
           [](const Image &i) { return !i.acquired && !i.pending && !i.busy; });
       if (!available) return VK_TIMEOUT;
     }
   }
 }
+VkResult AllowPresentMode(const void *next) {
+  for (auto s = reinterpret_cast<const VkBaseInStructure *>(next); s;
+       s = s->pNext)
+    if (s->sType != VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_EXT)
+      return RejectSType(s->sType);
+  return VK_SUCCESS;
+}
+VkResult WriteFifoModes(VkSurfacePresentModeCompatibilityEXT *compat) {
+  constexpr uint32_t kCount = 1;
+  if (!compat->pPresentModes) {
+    compat->presentModeCount = kCount;
+    return VK_SUCCESS;
+  }
+  const uint32_t written = compat->presentModeCount ? 1u : 0u;
+  if (written) compat->pPresentModes[0] = VK_PRESENT_MODE_FIFO_KHR;
+  compat->presentModeCount = written;
+  return written < kCount ? VK_INCOMPLETE : VK_SUCCESS;
+}
 VkResult Acquire2(VkDevice device, const VkAcquireNextImageInfoKHR *info,
                   uint32_t *out) {
-  if (!info || info->sType != VK_STRUCTURE_TYPE_ACQUIRE_NEXT_IMAGE_INFO_KHR ||
-      info->pNext || info->deviceMask != 1)
-    return Fail("Unsupported AcquireNextImage2 parameters");
+  if (!info || info->sType != VK_STRUCTURE_TYPE_ACQUIRE_NEXT_IMAGE_INFO_KHR)
+    return RejectValue("sType", info ? info->sType : 0);
+  if (info->deviceMask != 1) return RejectValue("deviceMask", info->deviceMask);
+  for (auto s = reinterpret_cast<const VkBaseInStructure *>(info->pNext); s;
+       s = s->pNext)
+    return RejectSType(s->sType);
   return Acquire(device, info->swapchain, info->timeout, info->semaphore,
                  info->fence, out);
 }
@@ -701,9 +1844,24 @@ VkResult Caps2(VkPhysicalDevice physicalDevice,
       info->sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR ||
       out->sType != VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR)
     return VK_ERROR_INITIALIZATION_FAILED;
-  if (info->pNext || out->pNext)
-    return Fail("SurfaceCapabilities2 extension chain unsupported");
-  return Caps(physicalDevice, info->surface, &out->surfaceCapabilities);
+  if (const VkResult bad = AllowPresentMode(info->pNext)) return bad;
+  for (auto s = reinterpret_cast<const VkBaseOutStructure *>(out->pNext); s;
+       s = s->pNext)
+    if (s->sType != VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_COMPATIBILITY_EXT)
+      return RejectSType(s->sType);
+  const VkResult caps =
+      Caps(physicalDevice, info->surface, &out->surfaceCapabilities);
+  if (caps != VK_SUCCESS) return caps;
+  VkResult result = VK_SUCCESS;
+  for (auto s = reinterpret_cast<VkBaseOutStructure *>(out->pNext); s;
+       s = s->pNext) {
+    if (s->sType != VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_COMPATIBILITY_EXT)
+      continue;
+    const VkResult wrote = WriteFifoModes(
+        reinterpret_cast<VkSurfacePresentModeCompatibilityEXT *>(s));
+    if (wrote != VK_SUCCESS) result = wrote;
+  }
+  return result;
 }
 VkResult Formats2(VkPhysicalDevice,
                   const VkPhysicalDeviceSurfaceInfo2KHR *info, uint32_t *count,
@@ -711,14 +1869,13 @@ VkResult Formats2(VkPhysicalDevice,
   if (!info || !count ||
       info->sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR)
     return VK_ERROR_INITIALIZATION_FAILED;
-  if (info->pNext)
-    return Fail("SurfaceFormats2 input extension chain unsupported");
+  if (const VkResult bad = AllowPresentMode(info->pNext)) return bad;
   std::lock_guard lock(mutex);
   if (!surfaces.count(info->surface))
     return VK_ERROR_SURFACE_LOST_KHR;
   constexpr VkSurfaceFormatKHR formats[] = {
-      {VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
-      {VK_FORMAT_R8G8B8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}};
+      {VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
+      {VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}};
   if (!out) {
     *count = std::size(formats);
     return VK_SUCCESS;
@@ -728,61 +1885,152 @@ VkResult Formats2(VkPhysicalDevice,
     if (out[n].sType != VK_STRUCTURE_TYPE_SURFACE_FORMAT_2_KHR)
       return VK_ERROR_INITIALIZATION_FAILED;
     if (out[n].pNext)
-      return Fail("SurfaceFormats2 output extension chain unsupported");
+      return RejectSType(
+          reinterpret_cast<const VkBaseInStructure *>(out[n].pNext)->sType);
     out[n].surfaceFormat = formats[n];
   }
   *count = written;
   return written < std::size(formats) ? VK_INCOMPLETE : VK_SUCCESS;
 }
+struct PresentExtras {
+  const VkSwapchainPresentModeInfoEXT *modes = nullptr;
+  const VkSwapchainPresentFenceInfoEXT *fences = nullptr;
+  VkStructureType unknown{};
+  bool bad = false;
+};
+PresentExtras ReadPresentExtras(const void *next) {
+  PresentExtras out;
+  for (auto s = reinterpret_cast<const VkBaseInStructure *>(next); s;
+       s = s->pNext) {
+    if (s->sType == VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT)
+      out.fences = reinterpret_cast<const VkSwapchainPresentFenceInfoEXT *>(s);
+    else if (s->sType == VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT)
+      out.modes = reinterpret_cast<const VkSwapchainPresentModeInfoEXT *>(s);
+    else if (!out.bad) {
+      out.bad = true;
+      out.unknown = s->sType;
+    }
+  }
+  return out;
+}
+bool PresentFencesMatch(const VkPresentInfoKHR *info, const PresentExtras &ex) {
+  return ex.fences && ex.fences->pFences &&
+         ex.fences->swapchainCount == info->swapchainCount;
+}
+VkResult CheckPresentExtras(const VkPresentInfoKHR *info,
+                            const PresentExtras &ex) {
+  if (ex.bad) return RejectSType(ex.unknown);
+  if (ex.modes) {
+    if (ex.modes->swapchainCount != info->swapchainCount)
+      return RejectValue("swapchainCount", ex.modes->swapchainCount);
+    if (ex.modes->swapchainCount && !ex.modes->pPresentModes)
+      return Reject("presentMode");
+  }
+  if (ex.fences) {
+    if (ex.fences->swapchainCount != info->swapchainCount)
+      return RejectValue("swapchainCount", ex.fences->swapchainCount);
+    if (ex.fences->swapchainCount && !ex.fences->pFences)
+      return Reject("pFences");
+  }
+  return VK_SUCCESS;
+}
 VkResult Present(VkQueue queue, const VkPresentInfoKHR *info) {
   std::lock_guard lock(mutex);
-  if (!info || info->pNext)
-    return Fail("Present pNext unsupported");
-  if (!info->swapchainCount || !info->pSwapchains || !info->pImageIndices ||
-      (info->waitSemaphoreCount && !info->pWaitSemaphores))
+  if (!info)
     return Fail("Invalid Present arguments", VK_ERROR_INITIALIZATION_FAILED);
+  const PresentExtras ex = ReadPresentExtras(info->pNext);
+  auto signalAll = [&](VkResult code) {
+    if (!PresentFencesMatch(info, ex) || !PresentSignalsFence(code)) return;
+    for (uint32_t n = 0; n < info->swapchainCount; ++n)
+      SignalPresentFence(queue, ex.fences->pFences[n]);
+  };
+  if (const VkResult bad = CheckPresentExtras(info, ex)) {
+    signalAll(bad);
+    return bad;
+  }
+  if (!info->swapchainCount || !info->pSwapchains || !info->pImageIndices ||
+      (info->waitSemaphoreCount && !info->pWaitSemaphores)) {
+    signalAll(VK_ERROR_INITIALIZATION_FAILED);
+    return Fail("Invalid Present arguments", VK_ERROR_INITIALIZATION_FAILED);
+  }
   std::vector<VkPipelineStageFlags> stages(info->waitSemaphoreCount,
                                            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
   // Phase 1: validate each entry and record its release command. Validation
   // results are written to pResults immediately; the X11 handoff happens later
   // on the worker and deferred errors surface on the next Acquire/Present.
   std::vector<VkCommandBuffer> commands;
-  std::vector<std::tuple<Swapchain *, uint32_t, uint32_t>> accepted;
+  std::vector<std::tuple<Swapchain *, uint32_t, uint32_t, VkFence>> accepted;
   std::vector<Swapchain *> lockedChains;
   std::vector<std::unique_lock<std::mutex>> chainLocks;
+  std::vector<VkResult> slot(info->swapchainCount, VK_ERROR_OUT_OF_DATE_KHR);
+  std::vector<char> take(info->swapchainCount, 0);
   VkResult result = VK_SUCCESS;
   for (uint32_t n = 0; n < info->swapchainCount; ++n) {
-    auto it = chains.find(info->pSwapchains[n]);
     VkResult r = VK_ERROR_OUT_OF_DATE_KHR;
-    if (it != chains.end()) {
-      auto &s = *it->second;
-      if (std::find(lockedChains.begin(), lockedChains.end(), &s) != lockedChains.end())
-        return Fail("Duplicate present swapchain", VK_ERROR_INITIALIZATION_FAILED);
-      lockedChains.push_back(&s);
-      chainLocks.emplace_back(s.stateMutex);
-      uint32_t index = info->pImageIndices[n];
-      if (s.deferredError != VK_SUCCESS) {
-        r = s.deferredError;
-      } else if (s.destroyed) {
-        r = VK_ERROR_OUT_OF_DATE_KHR;
-      } else if (queue != s.queue || index >= s.images.size() ||
-                 !s.images[index].acquired || s.images[index].pending) {
-        r = Fail("Present queue/image not acquired by this swapchain");
-      } else {
-        r = Ownership(s, s.images[index], false);
-        if (r == VK_SUCCESS) {
-          commands.push_back(s.images[index].releaseCommand);
-          accepted.emplace_back(&s, index, n);
+    if (ex.modes && ex.modes->pPresentModes[n] != VK_PRESENT_MODE_FIFO_KHR) {
+      r = RejectValue("presentMode", ex.modes->pPresentModes[n]);
+    } else {
+      auto it = chains.find(info->pSwapchains[n]);
+      if (it != chains.end()) {
+        auto &s = *it->second;
+        if (std::find(lockedChains.begin(), lockedChains.end(), &s) !=
+            lockedChains.end()) {
+          signalAll(VK_ERROR_INITIALIZATION_FAILED);
+          return Fail("Duplicate present swapchain",
+                      VK_ERROR_INITIALIZATION_FAILED);
+        }
+        lockedChains.push_back(&s);
+        chainLocks.emplace_back(s.stateMutex);
+        uint32_t index = info->pImageIndices[n];
+        if (s.deferredError != VK_SUCCESS) {
+          r = s.deferredError;
+        } else if (s.destroyed) {
+          r = VK_ERROR_OUT_OF_DATE_KHR;
+        } else if (queue != s.queue || index >= s.images.size() ||
+                   !s.images[index].acquired || s.images[index].pending) {
+          r = Fail("Present queue/image not acquired by this swapchain");
+        } else {
+          r = Ownership(s, s.images[index], false);
+          if (r == VK_SUCCESS) {
+            commands.push_back(s.images[index].releaseCommand);
+            const VkFence guest =
+                ex.fences ? ex.fences->pFences[n] : VK_NULL_HANDLE;
+            accepted.emplace_back(&s, index, n, guest);
+            take[n] = 1;
+          }
         }
       }
     }
+    slot[n] = r;
     if (info->pResults)
       info->pResults[n] = r;
-    if (r != VK_SUCCESS)
-      result = r;
+    result = Vexa::X11::MergePresentResult(result, r);
   }
-  if (accepted.empty())
+  auto signalUntaken = [&](VkResult acceptedCode, bool failedSubmit) {
+    if (!ex.fences) return;
+    for (uint32_t n = 0; n < info->swapchainCount; ++n) {
+      if (take[n] && !failedSubmit) continue;
+      const VkResult code = take[n] ? acceptedCode : slot[n];
+      if (PresentSignalsFence(code))
+        SignalPresentFence(queue, ex.fences->pFences[n]);
+    }
+  };
+  if (accepted.empty()) {
+    const bool mustWait = std::any_of(slot.begin(), slot.end(), [](VkResult code) {
+      return code == VK_ERROR_OUT_OF_DATE_KHR || code == VK_ERROR_SURFACE_LOST_KHR;
+    });
+    if (mustWait && info->waitSemaphoreCount) {
+      SyncKind kind("present-wait");
+      VkSubmitInfo wait{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+      wait.waitSemaphoreCount = info->waitSemaphoreCount;
+      wait.pWaitSemaphores = info->pWaitSemaphores;
+      wait.pWaitDstStageMask = stages.data();
+      const VkResult submitted = Submit(queue, 1, &wait, VK_NULL_HANDLE);
+      if (submitted != VK_SUCCESS) return submitted;
+    }
+    signalUntaken(VK_SUCCESS, false);
     return result;
+  }
   // Phase 2: one submission for every accepted image. A single submit consumes
   // the caller's wait semaphores exactly once, which binary semaphores
   // require, and keeps VkQueue ordering on the caller's thread.
@@ -807,28 +2055,58 @@ VkResult Present(VkQueue queue, const VkPresentInfoKHR *info) {
     submit.waitSemaphoreCount = info->waitSemaphoreCount;
     submit.pWaitSemaphores = info->pWaitSemaphores;
     submit.pWaitDstStageMask = stages.data();
+    uint32_t ids[8]{};
+    uint32_t idCount = 0;
+    for (const auto &a : accepted) {
+      if (idCount >= 8)
+        break;
+      ids[idCount++] = std::get<1>(a);
+    }
+    SyncKind kind("release");
+    SyncImages images(ids, idCount);
     r = Submit(queue, 1, &submit, completion->fence);
   }
   if (r != VK_SUCCESS) {
     // A submission failure applies to every accepted entry. The images stay
-    // acquired so the caller can retry presenting them.
+    // acquired so the caller can retry presenting them. Device-lost and OOM
+    // leave the caller fences unsignaled; any other result still signals.
     if (info->pResults)
       for (auto &a : accepted)
         info->pResults[std::get<2>(a)] = r;
     if (r == VK_ERROR_DEVICE_LOST)
-      for (auto &[s, index, entry] : accepted) LatchError(*s, r);
+      for (auto &a : accepted) LatchError(*std::get<0>(a), r);
+    signalUntaken(r, true);
     return r;
   }
   // Phase 3: mark and enqueue. Serials are assigned here so the worker FIFO
   // preserves each swapchain's order. Shared completion owns a multi-image
   // submission's fence until every affected worker has finished waiting.
-  for (auto &[s, index, entry] : accepted) {
-    auto &i = s->images[index];
+  for (auto &a : accepted) {
+    auto &s = *std::get<0>(a);
+    const uint32_t index = std::get<1>(a);
+    auto &i = s.images[index];
     i.acquired = false;
     i.pending = true;
-    s->jobs.push_back({completion, index, ++s->serial});
-    Wake(*s);
+    const uint32_t serial = ++s.serial;
+    if (SyncRingOn()) {
+      std::lock_guard lock(syncMutex);
+      SyncEvent event{};
+      event.seq = lastSyncSeq;
+      event.kind = "enqueued";
+      event.tid = SyncTid();
+      event.serial = serial;
+      event.imageCount = 1;
+      event.images[0] = index;
+      SyncRingPush(event);
+    } else if (SyncTraceOn()) {
+      WsiLog("[VEXA][X11-WSI] sync seq=%llu kind=enqueued image=%u serial=%u\n",
+             static_cast<unsigned long long>(lastSyncSeq), index, serial);
+    }
+    s.jobs.push_back({completion, index, serial, std::get<3>(a),
+                      std::chrono::steady_clock::now()});
+    Wake(s);
   }
+  signalUntaken(VK_SUCCESS, false);
   return result;
 }
 } // namespace
@@ -853,6 +2131,8 @@ extern "C" void *Vexa_X11VulkanGetProcAddr(const char *name) {
   ENTRY("vkGetSwapchainImagesKHR", Images);
   ENTRY("vkAcquireNextImageKHR", Acquire);
   ENTRY("vkQueuePresentKHR", Present);
+  ENTRY("vkCreateSemaphore", CreateSemaphore);
+  ENTRY("vkDestroySemaphore", DestroySemaphore);
   ENTRY("vkQueueSubmit", Submit);
   ENTRY("vkQueueSubmit2", Submit2);
   ENTRY("vkQueueSubmit2KHR", Submit2KHR);

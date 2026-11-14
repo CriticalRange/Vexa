@@ -13,8 +13,6 @@ import com.critical.vexaemulator.guest.GuestInstaller
 import com.critical.vexaemulator.runtime.LaunchRequest
 import com.critical.vexaemulator.runtime.GuestExecutableFormat
 import com.critical.vexaemulator.runtime.GuestExecutableFormats
-import com.critical.vexaemulator.runtime.CompatibilitySettings
-import com.critical.vexaemulator.x11.WindowsGameActivity
 import com.critical.vexaemulator.GameActivity
 import android.content.Intent
 
@@ -39,43 +37,26 @@ object SteamworksHost {
     ) {
         val request = buildLaunchRequest(context, appId, executable, workingDirectory, arguments, environment)
         when (GuestExecutableFormats.detect(executable)) {
-            GuestExecutableFormat.PE -> routeWindowsGame(context, request)
-            GuestExecutableFormat.ELF -> context.startActivity(Intent(context, GameActivity::class.java).apply {
-                if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                putExtra(GameActivity.EXTRA_DIRECT_LAUNCH, true)
-                putExtra(GameActivity.EXTRA_DIRECT_EXECUTABLE, request.executablePath)
-                putExtra(GameActivity.EXTRA_DIRECT_ROOTFS, request.rootfsPath)
-                putExtra(GameActivity.EXTRA_DIRECT_THUNK_HOST, request.thunkHostPath)
-                putExtra(GameActivity.EXTRA_DIRECT_THUNK_GUEST, request.thunkGuestPath)
-                putExtra(GameActivity.EXTRA_DIRECT_WORKDIR, request.workingDirectory)
-                putExtra(GameActivity.EXTRA_DIRECT_ARTIFACTS, request.artifactDirectory)
-                putExtra(GameActivity.EXTRA_DIRECT_ENV, request.launchEnv.toTypedArray())
-                putExtra(GameActivity.EXTRA_DIRECT_ARGS, request.launchArgs.toTypedArray())
-            })
+            GuestExecutableFormat.PE, GuestExecutableFormat.ELF -> {
+                context.startActivity(
+                    Intent(context, GameActivity::class.java).apply {
+                        if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        putExtra(GameActivity.EXTRA_DIRECT_LAUNCH, true)
+                        putExtra(GameActivity.EXTRA_DIRECT_EXECUTABLE, request.executablePath)
+                        putExtra(GameActivity.EXTRA_DIRECT_ROOTFS, request.rootfsPath)
+                        putExtra(GameActivity.EXTRA_DIRECT_THUNK_HOST, request.thunkHostPath)
+                        putExtra(GameActivity.EXTRA_DIRECT_THUNK_GUEST, request.thunkGuestPath)
+                        putExtra(GameActivity.EXTRA_DIRECT_WORKDIR, request.workingDirectory)
+                        putExtra(GameActivity.EXTRA_DIRECT_ARTIFACTS, request.artifactDirectory)
+                        putExtra(GameActivity.EXTRA_DIRECT_ENV, request.launchEnv.toTypedArray())
+                        putExtra(GameActivity.EXTRA_DIRECT_ARGS, request.launchArgs.toTypedArray())
+                    },
+                )
+            }
             GuestExecutableFormat.OTHER -> throw IllegalArgumentException("Unsupported Steam executable format: $executable")
         }
     }
 
-    /** Returns true only after handing a PE to the real X11 frontend. */
-    fun routeWindowsGame(context: Context, request: LaunchRequest): Boolean {
-        if (GuestExecutableFormats.detect(File(request.executablePath)) != GuestExecutableFormat.PE) return false
-        val configured = CompatibilitySettings.environment(context)
-        val protonRootfs = (configured + request.launchEnv).lastOrNull { it.startsWith("VEXA_PROTON_ROOTFS=") }
-            ?.substringAfter('=')?.takeIf { it.isNotBlank() } ?: request.rootfsPath
-        val appId = request.launchEnv.lastOrNull { it.startsWith("SteamAppId=") }
-            ?.substringAfter('=')?.takeIf { it.matches(Regex("[0-9]{1,20}")) && it.any { digit -> digit != '0' } }
-            ?: throw IllegalArgumentException("Windows game needs a nonzero SteamAppId")
-        context.startActivity(Intent(context, WindowsGameActivity::class.java).apply {
-            if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra("exe", request.executablePath)
-            putExtra("rootfs", protonRootfs)
-            putExtra("cwd", request.workingDirectory)
-            putExtra("appid", appId)
-            putExtra("args", request.launchArgs.toTypedArray())
-            putExtra("env", request.launchEnv.toTypedArray())
-        })
-        return true
-    }
     /** Common adapter for a Steam client launch callback. Native dispatch reads
      * the executable header, so .exe-named Linux builds remain native. */
     fun buildLaunchRequest(

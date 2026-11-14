@@ -161,6 +161,20 @@ Result RunProton(JNIEnv *jni, const Vexa::Common::Paths &paths,
     std::filesystem::create_directories(wineTmp, ec);
     if (ec || chmod(wineTmp.c_str(), 0700) != 0)
         return Failure(Code::BadCompatibilityConfig, "Cannot create private rootfs tmp for Wine", wineTmp);
+    // Android has no /dev/shm mount. The scoped FEX POSIX-shm path hooks
+    // share these files across Wine processes, including ESYNC's wineserver.
+    const auto wineDev = compatRootfs + "/dev";
+    const auto wineShm = wineDev + "/shm";
+    for (const auto &directory : {wineDev, wineShm}) {
+        ec.clear();
+        if (std::filesystem::is_symlink(std::filesystem::symlink_status(directory, ec)))
+            return Failure(Code::BadCompatibilityConfig, "Wine shared-memory path must not be a symlink", directory);
+        ec.clear();
+        std::filesystem::create_directories(directory, ec);
+        if (ec) return Failure(Code::BadCompatibilityConfig, "Cannot create Wine shared-memory directory", directory + ": " + ec.message());
+    }
+    if (chmod(wineShm.c_str(), 0700) != 0)
+        return Failure(Code::BadCompatibilityConfig, "Cannot secure Wine shared-memory directory", wineShm);
     // Python and other helpers honor TMPDIR directly.
     if (Value(env, "TMPDIR").empty()) {
         const auto temporary = std::filesystem::path(paths.rootfs).parent_path().string() + "/wtmp";
@@ -297,7 +311,7 @@ void StopCompatibilitySession() {
 }
 Result LaunchGuest(JNIEnv *env, Vexa::Common::Paths paths,
                    std::vector<std::string> environment, std::vector<std::string> arguments) {
-    paths.executable = GuestPath(paths.rootfs, paths.executable);
+    if (paths.execFd == -1) paths.executable = GuestPath(paths.rootfs, paths.executable);
     if (!paths.executable.empty() && paths.executable.front() != '/')
         paths.executable = (std::filesystem::path(paths.workingDir) / paths.executable).lexically_normal().string();
     const auto format = DetectExecutableFormat(paths.executable);

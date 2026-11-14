@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -53,6 +54,7 @@ import com.critical.vexaemulator.ui.theme.PillShape
 import com.critical.vexaemulator.ui.theme.VexaEmulatorTheme
 import com.critical.vexaemulator.ui.theme.VexaTheme
 import com.critical.vexaemulator.ui.theme.resolveDark
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -94,29 +96,39 @@ private fun AddGameScreen(onDone: () -> Unit) {
         scope.launch {
             busy = true
             error = null
-            val result = withContext(Dispatchers.IO) { stageElf(context, uri) }
-            busy = false
-            result.fold(
-                onSuccess = { stagedFile ->
-                    val read = withContext(Dispatchers.IO) { ElfArtwork.probe(stagedFile) }
-                    staged = stagedFile
-                    probe = read
-                    fileName = stagedFile.name
-                    if (!read.accepted) {
-                        error = read.message
-                    } else {
-                        title = read.title
-                        summary = read.summary
-                        arch = read.arch.orEmpty()
-                        appId = read.steamAppId.orEmpty()
-                        icon = read.icon
-                        if (read.steamAppId != null && !envText.lines().any { it.startsWith("SteamAppId=") }) {
-                            envText = envText.trimEnd() + "\nSteamAppId=${read.steamAppId}"
+            staged = null
+            probe = null
+            icon = null
+            try {
+                val result = withContext(Dispatchers.IO) { stageElf(context, uri) }
+                result.fold(
+                    onSuccess = { stagedFile ->
+                        val read = withContext(Dispatchers.IO) { ElfArtwork.probe(stagedFile) }
+                        staged = stagedFile
+                        probe = read
+                        fileName = stagedFile.name
+                        if (!read.accepted) {
+                            error = read.message
+                        } else {
+                            title = read.title
+                            summary = read.summary
+                            arch = read.arch.orEmpty()
+                            appId = read.steamAppId.orEmpty()
+                            icon = read.icon
+                            if (read.steamAppId != null && !envText.lines().any { it.startsWith("SteamAppId=") }) {
+                                envText = envText.trimEnd() + "\nSteamAppId=${read.steamAppId}"
+                            }
                         }
-                    }
-                },
-                onFailure = { error = it.message ?: "Could not read that file." },
-            )
+                    },
+                    onFailure = { error = it.message ?: "Could not read that file." },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = failure.message ?: "Could not inspect that file. Choose another file and try again."
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -124,6 +136,7 @@ private fun AddGameScreen(onDone: () -> Unit) {
         Modifier
             .fillMaxSize()
             .background(c.bgBase)
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -162,15 +175,15 @@ private fun AddGameScreen(onDone: () -> Unit) {
                 )
                 Spacer(Modifier.height(10.dp))
             }
-            Field("Title", title) { title = it }
-            Field("Summary", summary) { summary = it }
-            Field("File name", fileName) { fileName = it }
-            Field("Arch", arch) { arch = it }
-            Field("SteamAppId", appId) { appId = it }
+            Field("Title", title, enabled = !busy) { title = it }
+            Field("Summary", summary, enabled = !busy) { summary = it }
+            Field("File name", fileName, enabled = !busy) { fileName = it }
+            Field("Arch", arch, enabled = !busy) { arch = it }
+            Field("SteamAppId", appId, enabled = !busy) { appId = it }
             Spacer(Modifier.height(8.dp))
             SectionLabel(text = "Environment")
             Spacer(Modifier.height(8.dp))
-            Field("KEY=VALUE per line", envText, singleLine = false) { envText = it }
+            Field("KEY=VALUE per line", envText, singleLine = false, enabled = !busy) { envText = it }
             Spacer(Modifier.height(8.dp))
             Text("Suggestions", color = c.textTertiary, style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
             Spacer(Modifier.height(8.dp))
@@ -185,7 +198,7 @@ private fun AddGameScreen(onDone: () -> Unit) {
                             .clip(PillShape)
                             .background(if (present) c.plasma else c.surface2)
                             .border(1.dp, c.hairline, PillShape)
-                            .clickable {
+                            .clickable(enabled = !busy) {
                                 if (!envText.lines().any { it.trim() == line }) {
                                     envText = (envText.trimEnd() + "\n" + line).trim()
                                 }
@@ -202,11 +215,19 @@ private fun AddGameScreen(onDone: () -> Unit) {
                     val source = staged ?: return@VexaButton
                     scope.launch {
                         busy = true
-                        val saved = withContext(Dispatchers.IO) {
-                            persist(context, source, title, summary, fileName, arch, appId, envText, icon)
+                        error = null
+                        try {
+                            val saved = withContext(Dispatchers.IO) {
+                                persist(context, source, title, summary, fileName, arch, appId, envText, icon)
+                            }
+                            if (saved) onDone() else error = "Could not save that game. Please try again."
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            error = failure.message ?: "Could not save that game. Please try again."
+                        } finally {
+                            busy = false
                         }
-                        busy = false
-                        if (saved) onDone() else error = "Could not save that game."
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -217,11 +238,12 @@ private fun AddGameScreen(onDone: () -> Unit) {
 }
 
 @Composable
-private fun Field(label: String, value: String, singleLine: Boolean = true, onChange: (String) -> Unit) {
+private fun Field(label: String, value: String, singleLine: Boolean = true, enabled: Boolean = true, onChange: (String) -> Unit) {
     val c = VexaTheme.colors
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
+        enabled = enabled,
         label = { Text(label) },
         singleLine = singleLine,
         minLines = if (singleLine) 1 else 4,

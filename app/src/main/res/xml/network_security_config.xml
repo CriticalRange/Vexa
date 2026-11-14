@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- SteamPipe directory advertises HTTP endpoints for encrypted, checksummed chunks. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">steamcontent.com</domain>
+        <domain>steampipe.akamaized.net</domain>
+    </domain-config>
+</network-security-config>
