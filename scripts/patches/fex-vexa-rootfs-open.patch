@@ -1,9 +1,9 @@
-diff --git b/Source/Tools/LinuxEmulation/LinuxSyscalls/AndroidRootFSOpen.h a/Source/Tools/LinuxEmulation/LinuxSyscalls/AndroidRootFSOpen.h
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/AndroidRootFSOpen.h b/Source/Tools/LinuxEmulation/LinuxSyscalls/AndroidRootFSOpen.h
 new file mode 100644
-index 000000000..9a3995f4b
+index 000000000..ecfe3e120
 --- /dev/null
-+++ a/Source/Tools/LinuxEmulation/LinuxSyscalls/AndroidRootFSOpen.h
-@@ -0,0 +1,395 @@
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/AndroidRootFSOpen.h
+@@ -0,0 +1,401 @@
 +// SPDX-License-Identifier: MIT
 +#pragma once
 +
@@ -241,8 +241,14 @@ index 000000000..9a3995f4b
 +      It->second = DirEntry {DirFD, FDInfo.st_dev, FDInfo.st_ino};
 +    } else {
 +      if (Cache.size() >= MaxCachedDirs) {
-+        ::close(DirFD);
-+        return -1;
++        // Keep the descriptor we just walked and validated. Rejecting it here
++        // makes Open walk the same directory again, forever after saturation.
++        // Readers keep descriptors under CacheMutex, so eviction owns the FD
++        // exclusively and guest close protection can be removed before close.
++        const auto Victim = Cache.begin();
++        Track(Context, Victim->second.FD, false);
++        ::close(Victim->second.FD);
++        Cache.erase(Victim);
 +      }
 +      Cache.emplace(fextl::string(Dir), DirEntry {DirFD, FDInfo.st_dev, FDInfo.st_ino});
 +    }
@@ -399,10 +405,10 @@ index 000000000..9a3995f4b
 +  }
 +};
 +} // namespace FEX::HLE
-diff --git b/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp a/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
 index 98a70637f..270d9bdcf 100644
---- b/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
-+++ a/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
 @@ -12,6 +12,10 @@ $end_info$
  
  #include "FEXCore/Config/Config.h"

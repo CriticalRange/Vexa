@@ -1,7 +1,7 @@
-diff --git b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FS.cpp a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FS.cpp
-index 64c9aae22..bc4ce386a 100644
---- b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FS.cpp
-+++ a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FS.cpp
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FS.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FS.cpp
+index 64c9aae22..b90b88a32 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FS.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FS.cpp
 @@ -6,6 +6,8 @@ $end_info$
  */
  
@@ -21,7 +21,22 @@ index 64c9aae22..bc4ce386a 100644
      SYSCALL_ERRNO();
    });
  
-@@ -42,7 +45,8 @@ void RegisterFS(FEX::HLE::SyscallHandler* Handler) {
+@@ -37,12 +40,22 @@ void RegisterFS(FEX::HLE::SyscallHandler* Handler) {
+   });
+ 
+   REGISTER_SYSCALL_IMPL(link, [](FEXCore::Core::CpuStateFrame* Frame, const char* oldpath, const char* newpath) -> uint64_t {
+-    uint64_t Result = ::link(oldpath, newpath);
++    // glibc sem_open publishes its temporary /dev/shm file with link().
++    // Match the session-scoped mapping used by open and unlink.
++    const auto oldShm = VexaPrivateShmPath(oldpath);
++    const auto newShm = VexaPrivateShmPath(newpath);
++    uint64_t Result = ::link(oldShm.empty() ? oldpath : oldShm.c_str(), newShm.empty() ? newpath : newShm.c_str());
++#if defined(__ANDROID__)
++    if (Result == uint64_t(-1) && (errno == EACCES || errno == EPERM) && !oldShm.empty() && !newShm.empty() &&
++        VexaSemaphorePublication(oldpath, newpath))
++      Result = ::syscall(SYSCALL_DEF(renameat2), AT_FDCWD, oldShm.c_str(), AT_FDCWD, newShm.c_str(), 1 /* RENAME_NOREPLACE */);
++#endif
+     SYSCALL_ERRNO();
    });
  
    REGISTER_SYSCALL_IMPL(unlink, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname) -> uint64_t {
@@ -31,10 +46,10 @@ index 64c9aae22..bc4ce386a 100644
      SYSCALL_ERRNO();
    });
  
-diff --git b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp
-index 877522db2..7497215af 100644
---- b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp
-+++ a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp
+index 877522db2..09681ab76 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp
 @@ -11,8 +11,12 @@ $end_info$
  #include "LinuxSyscalls/x64/Syscalls.h"
  #include "LinuxSyscalls/x32/Syscalls.h"
@@ -94,7 +109,7 @@ index 877522db2..7497215af 100644
    REGISTER_SYSCALL_IMPL(fchdir, SyscallPassthrough1<SYSCALL_DEF(fchdir)>);
    REGISTER_SYSCALL_IMPL(fchmod, SyscallPassthrough2<SYSCALL_DEF(fchmod)>);
    REGISTER_SYSCALL_IMPL(fchown, SyscallPassthrough3<SYSCALL_DEF(fchown)>);
-@@ -414,10 +448,18 @@ void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
+@@ -414,12 +448,32 @@ void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
  #else
    REGISTER_SYSCALL_IMPL(migrate_pages, SyscallPassthrough4<SYSCALL_DEF(migrate_pages)>);
  #endif
@@ -113,9 +128,24 @@ index 877522db2..7497215af 100644
 +    SYSCALL_ERRNO();
 +  });
    REGISTER_SYSCALL_IMPL(renameat, SyscallPassthrough4<SYSCALL_DEF(renameat)>);
-   REGISTER_SYSCALL_IMPL(linkat, SyscallPassthrough5<SYSCALL_DEF(linkat)>);
+-  REGISTER_SYSCALL_IMPL(linkat, SyscallPassthrough5<SYSCALL_DEF(linkat)>);
++  REGISTER_SYSCALL_IMPL(linkat, [](FEXCore::Core::CpuStateFrame*, int olddirfd, const char* oldpath,
++                                  int newdirfd, const char* newpath, int flags) -> uint64_t {
++    const auto oldShm = VexaPrivateShmPath(oldpath);
++    const auto newShm = VexaPrivateShmPath(newpath);
++    uint64_t Result = ::linkat(olddirfd, oldShm.empty() ? oldpath : oldShm.c_str(),
++                               newdirfd, newShm.empty() ? newpath : newShm.c_str(), flags);
++#if defined(__ANDROID__)
++    if (Result == uint64_t(-1) && (errno == EACCES || errno == EPERM) && flags == 0 &&
++        !oldShm.empty() && !newShm.empty() && VexaSemaphorePublication(oldpath, newpath))
++      Result = ::syscall(SYSCALL_DEF(renameat2), AT_FDCWD, oldShm.c_str(), AT_FDCWD, newShm.c_str(), 1 /* RENAME_NOREPLACE */);
++#endif
++    SYSCALL_ERRNO();
++  });
    REGISTER_SYSCALL_IMPL(symlinkat, SyscallPassthrough3<SYSCALL_DEF(symlinkat)>);
-@@ -456,9 +498,17 @@ void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
+   REGISTER_SYSCALL_IMPL(fchmodat, SyscallPassthrough3<SYSCALL_DEF(fchmodat)>);
+   REGISTER_SYSCALL_IMPL(unshare, SyscallPassthrough1<SYSCALL_DEF(unshare)>);
+@@ -456,9 +510,17 @@ void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
    REGISTER_SYSCALL_IMPL(membarrier, SyscallPassthrough2<SYSCALL_DEF(membarrier)>);
    REGISTER_SYSCALL_IMPL(mlock2, SyscallPassthrough3<SYSCALL_DEF(mlock2)>);
    REGISTER_SYSCALL_IMPL(copy_file_range, SyscallPassthrough6<SYSCALL_DEF(copy_file_range)>);
@@ -133,7 +163,7 @@ index 877522db2..7497215af 100644
    // io_uring can't be emulated as it can pass `epoll_event` objects around.
    // These are 12-byte packed structs on x86/x86-64, but on other architectures are 16-byte.
    // This means the `data` member is at offset 4 on x86, but offset 8 on other architectures, corrupting the data.
-@@ -587,8 +637,13 @@ namespace x64 {
+@@ -587,8 +649,13 @@ namespace x64 {
      REGISTER_SYSCALL_IMPL_X64(timer_settime, SyscallPassthrough4<SYSCALL_DEF(timer_settime)>);
      REGISTER_SYSCALL_IMPL_X64(timer_gettime, SyscallPassthrough2<SYSCALL_DEF(timer_gettime)>);
      REGISTER_SYSCALL_IMPL_X64(clock_settime, SyscallPassthrough2<SYSCALL_DEF(clock_settime)>);
@@ -147,7 +177,7 @@ index 877522db2..7497215af 100644
      REGISTER_SYSCALL_IMPL_X64(clock_nanosleep, SyscallPassthrough4<SYSCALL_DEF(clock_nanosleep)>);
      REGISTER_SYSCALL_IMPL_X64(mq_open, SyscallPassthrough4<SYSCALL_DEF(mq_open)>);
      REGISTER_SYSCALL_IMPL_X64(mq_timedsend, SyscallPassthrough5<SYSCALL_DEF(mq_timedsend)>);
-@@ -693,10 +748,19 @@ namespace x32 {
+@@ -693,10 +760,19 @@ namespace x32 {
      REGISTER_SYSCALL_IMPL_X32(getresuid32, SyscallPassthrough3<SYSCALL_DEF(getresuid)>);
      REGISTER_SYSCALL_IMPL_X32(getresgid32, SyscallPassthrough3<SYSCALL_DEF(getresgid)>);
      REGISTER_SYSCALL_IMPL_X32(sendfile64, SyscallPassthrough4<SYSCALL_DEF(sendfile)>);
