@@ -521,6 +521,8 @@ android {
                     "-DANDROID_STL=c++_shared",
                     "-DFEX_ROOT=${cmakePath(fexRoot.get())}",
                     "-DFEX_BUILD=${cmakePath(fexBuildDir.get())}",
+                    "-DVEXA_FEX_ALLOCATOR=$fexAllocator",
+                    "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=${System.getenv("VEXA_LTO") ?: "OFF"}",
                 )
             }
         }
