@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <application>
+        <activity android:name=".EpicActivity" android:exported="true"
+            android:permission="android.permission.DUMP" tools:replace="android:exported" />
         <activity
             android:name=".GameActivity"
             android:exported="true"

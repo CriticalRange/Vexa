@@ -343,7 +343,7 @@ object SteamLibrary {
             reject("No ${build.title} download is available. Choose another version if offered.")
             return
         }
-        if (state.value.games.find { it.appId == appId }?.installed == true) return
+        if (InstalledSteamPrograms.hasBuild(app, appId, build)) return
         val accountId = SteamLink.connectedClient()?.steamID?.convertToUInt64() ?: run {
             reject("Steam is disconnected. Sign in, then retry the download.", true)
             return

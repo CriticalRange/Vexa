@@ -7,6 +7,8 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.os.Looper;
+import android.hardware.display.DisplayManager;
+import android.view.Display;
 import android.os.ParcelFileDescriptor;
 import android.util.AttributeSet;
 import android.view.KeyEvent;
@@ -32,6 +34,26 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
     private Runnable connectionListener;
     private IntConsumer syncListener;
     private int screenWidth = 1280, screenHeight = 720;
+    private int screenRefreshRate = 60;
+    private DisplayManager displayManager;
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) { updateRefreshRate(); }
+        @Override public void onDisplayRemoved(int id) { updateRefreshRate(); }
+        @Override public void onDisplayChanged(int id) { updateRefreshRate(); }
+    };
+    private void updateRefreshRate() {
+        if (released || mNativeContext == 0) return;
+        Display display = getDisplay();
+        if (display == null && displayManager != null) display = displayManager.getDisplay(Display.DEFAULT_DISPLAY);
+        if (display == null) return;
+        float actual = display.getRefreshRate();
+        if (!Float.isFinite(actual) || actual < 1 || actual > 1000) return;
+        int refresh = Math.round(actual); // Termux's wire ABI accepts integer Hz.
+        if (refresh == screenRefreshRate) return;
+        screenRefreshRate = refresh;
+        android.util.Log.i("VEXA-X11", "Actual display refresh=" + actual + "Hz advertised=" + refresh + "Hz");
+        sendWindowChange(mNativeContext, screenWidth, screenHeight, screenRefreshRate, "VEXA");
+    }
     private int viewportX, viewportY, viewportWidth, viewportHeight;
     private float sourceX, sourceY, sourceWidth = 1280, sourceHeight = 720;
     private boolean touching;
@@ -60,7 +82,12 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
     }
     private void initialise() {
         checkThread();
-        if (mNativeContext == 0 && !released) mNativeContext = nativeInit();
+        if (mNativeContext == 0 && !released) {
+            mNativeContext = nativeInit();
+            displayManager = getContext().getSystemService(DisplayManager.class);
+            if (displayManager != null) displayManager.registerDisplayListener(displayListener, new android.os.Handler(Looper.getMainLooper()));
+            updateRefreshRate();
+        }
     }
     public void setConnectionListener(Runnable listener) { checkThread(); connectionListener = listener; }
     public void setSyncListener(IntConsumer listener) { checkThread(); syncListener = listener; }
@@ -74,7 +101,7 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
         releaseInputs();
         connect(mNativeContext, fd);
         if (fd >= 0) {
-            sendWindowChange(mNativeContext, screenWidth, screenHeight, 60, "VEXA");
+            sendWindowChange(mNativeContext, screenWidth, screenHeight, screenRefreshRate, "VEXA");
             setClipboardSyncEnabled(mNativeContext, true, false);
             updateViewport();
         }
@@ -93,7 +120,7 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
         checkThread();
         if (width < 1 || height < 1 || width > 32767 || height > 32767) throw new IllegalArgumentException("Invalid X11 screen size");
         screenWidth = width; screenHeight = height;
-        if (mNativeContext != 0) { sendWindowChange(mNativeContext, width, height, 60, "VEXA"); updateViewport(); }
+        if (mNativeContext != 0) { sendWindowChange(mNativeContext, width, height, screenRefreshRate, "VEXA"); updateViewport(); }
     }
     private void updateViewport() {
         if (mNativeContext != 0 && getWidth() > 0 && getHeight() > 0)
@@ -105,7 +132,7 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) { if (mNativeContext != 0) surfaceChanged(mNativeContext, null); }
     @Override protected void onAttachedToWindow() {
-        super.onAttachedToWindow(); initialise();
+        super.onAttachedToWindow(); initialise(); updateRefreshRate();
         if (connectionListener != null) connectionListener.run();
     }
     @Override protected void onDetachedFromWindow() {
@@ -113,6 +140,10 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
     }
     private void destroyContext() {
         checkThread();
+        if (displayManager != null) {
+            displayManager.unregisterDisplayListener(displayListener);
+            displayManager = null;
+        }
         if (mNativeContext != 0) {
             releaseInputs();
             surfaceChanged(mNativeContext, null);
@@ -180,6 +211,10 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
     }
     public boolean sendKeyEvent(int scanCode, int keyCode, boolean down) {
         checkThread();
+        // Activity's super.dispatchKeyEvent can deliver device keys here again.
+        // Decline volume keys so Android keeps its normal volume handling.
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+                keyCode == KeyEvent.KEYCODE_VOLUME_MUTE) return false;
         // Native key translation indexes a fixed Android key table.
         if (mNativeContext == 0 || keyCode < 0 || keyCode > KeyEvent.getMaxKeyCode() || keyCode >= 304) return false;
         if (down) pressedKeys.put(keyCode, scanCode); else pressedKeys.delete(keyCode);

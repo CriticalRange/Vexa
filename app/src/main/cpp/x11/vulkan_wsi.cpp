@@ -26,6 +26,7 @@
 #include <vector>
 #include <vulkan/vulkan.h>
 #include "present_result.h"
+#include "ownership_command_cache.h"
 #include <unistd.h>
 
 namespace {
@@ -58,6 +59,9 @@ struct Image {
   VkImage unormImage{}; // sRGB bit-preserving staging before channel conversion.
   VkDeviceMemory unormMemory{};
   bool unormInitialized = false;
+  // Command buffers are reusable after their existing completion/IdleNotify
+  // contract. First-use layouts need one different recording, never a weaker barrier.
+  Vexa::X11::OwnershipCommandCache ownershipCache;
   VkExtent3D extent{};
   AHardwareBuffer *buffer{};
   uint32_t pixmap{};
@@ -70,6 +74,10 @@ struct Image {
   VkCommandBuffer acquireCommand{}, releaseCommand{};
   VkQueryPool releaseQueries{};
 };
+struct CpuProfileSample {
+  uint32_t count = 0;
+  double totalUs = 0, maxUs = 0;
+};
 struct Swapchain {
   VkDevice device;
   VkQueue queue;
@@ -78,6 +86,8 @@ struct Swapchain {
   uint32_t window, serial = 0;
   float timestampPeriod = 0;
   uint32_t timestampBits = 0;
+  CpuProfileSample acquireCpu, presentCpu, releaseToSendCpu, sendCpu;
+  int64_t workerBeatMs = 0; // Worker-only, per-chain diagnostic cadence.
   uint32_t gpuProfileSamples = 0;
   double gpuProfileTotalUs = 0, gpuProfileMaxUs = 0;
   // Terminal failures stay latched until this swapchain is destroyed.
@@ -110,6 +120,22 @@ bool GpuProfileEnabled() {
     return value && std::strcmp(value, "1") == 0;
   }();
   return enabled;
+}
+// Caller holds stateMutex. CPU elapsed durations include scheduling/waits;
+// they must not be summed with overlapping GPU timestamps or called active work.
+void CpuProfile(Swapchain &s, CpuProfileSample &sample, const char *scope,
+                std::chrono::steady_clock::time_point start,
+                std::chrono::steady_clock::time_point end = {}) {
+  if (!GpuProfileEnabled()) return;
+  if (end == std::chrono::steady_clock::time_point{}) end = std::chrono::steady_clock::now();
+  const double us = std::chrono::duration<double, std::micro>(end - start).count();
+  sample.totalUs += us;
+  sample.maxUs = std::max(sample.maxUs, us);
+  if (++sample.count == 120) {
+    WsiLog("[VEXA][CPU-PROFILE] scope=x11-%s window=%u samples=%u meanUs=%.3f maxUs=%.3f source=monotonic-wall\n",
+        scope, s.window, sample.count, sample.totalUs / sample.count, sample.maxUs);
+    sample = {};
+  }
 }
 uint64_t TimestampDelta(uint64_t start, uint64_t end, uint32_t bits) {
   if (!bits || bits > 64) return 0;
@@ -957,6 +983,8 @@ void PresentWorker(Swapchain &s) {
       if (r != VK_TIMEOUT) {
         std::string error;
         if (r == VK_SUCCESS) ReadReleaseProfile(s, s.images[job.image]);
+        const auto sendStart = GpuProfileEnabled() ? std::chrono::steady_clock::now()
+                                                   : std::chrono::steady_clock::time_point{};
         if (r == VK_SUCCESS && !connectionFailed &&
             !s.connection.QueuePresent(s.window, s.images[job.image].pixmap,
                                        job.serial, error)) {
@@ -964,11 +992,17 @@ void PresentWorker(Swapchain &s) {
                   error.c_str());
           connectionFailed = true;
         }
+        const auto sendEnd = GpuProfileEnabled() ? std::chrono::steady_clock::now()
+                                                 : std::chrono::steady_clock::time_point{};
         if (r == VK_SUCCESS && connectionFailed) r = VK_ERROR_SURFACE_LOST_KHR;
         const VkFence guest = job.guest;
         {
           std::lock_guard lock(s.stateMutex);
           auto &i = s.images[job.image];
+          if (r == VK_SUCCESS && GpuProfileEnabled()) {
+            CpuProfile(s, s.releaseToSendCpu, "release-enqueue-to-request", job.queued, sendEnd);
+            CpuProfile(s, s.sendCpu, "request-send", sendStart, sendEnd);
+          }
           i.pending = false;
           i.busy = r == VK_SUCCESS;
           if (r != VK_SUCCESS) LatchError(s, r);
@@ -987,19 +1021,19 @@ void PresentWorker(Swapchain &s) {
       LatchError(s, VK_ERROR_SURFACE_LOST_KHR);
     }
     if (connectionFailed) s.connection.Disconnect();
-    {
+    // Debug heartbeat used to scan/lock/query fences even with tracing off.
+    if (SyncTraceOn() || GpuProfileEnabled()) {
       bool dumpRing = false;
       long long dumpAge = 0;
       uint32_t dumpImage = 0;
       uint32_t dumpSerial = 0;
       {
-        static std::atomic<int64_t> lastBeat{0};
         std::lock_guard lock(s.stateMutex);
         bool any = false;
         for (auto &i : s.images) any |= i.busy || i.pending;
         const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        if (any && nowMs - lastBeat.load() >= 1000) {
-          lastBeat.store(nowMs);
+        if (any && nowMs - s.workerBeatMs >= 1000) {
+          s.workerBeatMs = nowMs;
           std::string state;
           for (auto &i : s.images) {
             state += i.pending ? 'P' : '-';
@@ -1156,12 +1190,18 @@ VkResult Modes(VkPhysicalDevice, VkSurfaceKHR surface, uint32_t *n,
   return Enumerate<VkPresentModeKHR>({VK_PRESENT_MODE_FIFO_KHR}, n, out);
 }
 VkResult Ownership(Swapchain &s, Image &i, bool acquire) {
+  if (i.ownershipCache.Reusable(acquire, i.initialized, i.unormInitialized))
+    return VK_SUCCESS;
   auto cmd = acquire ? i.acquireCommand : i.releaseCommand;
+  // Failed reset/recording must never leave a cache hit on the next attempt.
+  i.ownershipCache.Invalidate(acquire);
   auto result = FN(vkResetCommandBuffer)(cmd, 0);
   if (result != VK_SUCCESS)
     return result;
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  // The same immutable commands may be resubmitted after completion. They are
+  // not simultaneous-use: acquired/pending/busy and queue fences protect reuse.
+  begin.flags = 0;
   result = FN(vkBeginCommandBuffer)(cmd, &begin);
   if (result != VK_SUCCESS)
     return result;
@@ -1253,14 +1293,20 @@ VkResult Ownership(Swapchain &s, Image &i, bool acquire) {
                              0, nullptr, barrierCount, copy);
     finishProfile();
     result = FN(vkEndCommandBuffer)(cmd);
-    if (result == VK_SUCCESS && i.unormImage) i.unormInitialized = true;
+    if (result == VK_SUCCESS) {
+      i.ownershipCache.Recorded(false, i.initialized, i.unormInitialized);
+    }
     return result;
   }
   FN(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                            nullptr, 1, &barrier);
   finishProfile();
-  return FN(vkEndCommandBuffer)(cmd);
+  result = FN(vkEndCommandBuffer)(cmd);
+  if (result == VK_SUCCESS) {
+    i.ownershipCache.Recorded(acquire, i.initialized, i.unormInitialized);
+  }
+  return result;
 }
 VkResult CheckSwapchainNext(const void *next) {
   for (auto s = reinterpret_cast<const VkBaseInStructure *>(next); s;
@@ -1723,7 +1769,13 @@ VkResult Acquire(VkDevice device, VkSwapchainKHR chain, uint64_t timeout,
     owner = it->second;
   }
   auto &s = *owner;
+  const auto callStart = GpuProfileEnabled() ? std::chrono::steady_clock::now()
+                                           : std::chrono::steady_clock::time_point{};
   std::unique_lock lock(s.stateMutex);
+  struct AcquireProfile {
+    Swapchain &s; std::chrono::steady_clock::time_point start;
+    ~AcquireProfile() { CpuProfile(s, s.acquireCpu, "acquire-call", start); }
+  } profile{s, callStart};
   using Clock = std::chrono::steady_clock;
   const auto now = Clock::now();
   const auto maxNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::time_point::max() - now).count();
@@ -1789,7 +1841,7 @@ VkResult Acquire(VkDevice device, VkSwapchainKHR chain, uint64_t timeout,
       return VK_SUCCESS;
     }
     if (!timeout) return VK_NOT_READY;
-    {
+    if (SyncTraceOn() || GpuProfileEnabled()) {
       static std::atomic<uint32_t> waits{0};
       if (waits.fetch_add(1) < 40) {
         std::string state;
@@ -1934,8 +1986,27 @@ VkResult CheckPresentExtras(const VkPresentInfoKHR *info,
   }
   return VK_SUCCESS;
 }
+// Scratch allocations are amortized per presenting thread. The local fallback
+// also makes a recursive driver callback safe; no shared scratch crosses threads.
+struct PresentScratch {
+  bool active = false;
+  std::vector<VkPipelineStageFlags> stages;
+  std::vector<VkCommandBuffer> commands;
+  std::vector<std::tuple<Swapchain *, uint32_t, uint32_t, VkFence>> accepted;
+  std::vector<std::shared_ptr<Swapchain>> owners;
+  std::vector<Swapchain *> lockedChains;
+  std::vector<std::unique_lock<std::mutex>> chainLocks;
+  std::vector<VkResult> slot;
+  std::vector<char> take;
+  void Clear() {
+    chainLocks.clear(); // Unlock before releasing ownership.
+    owners.clear(); lockedChains.clear(); commands.clear(); accepted.clear();
+    stages.clear(); slot.clear(); take.clear(); active = false;
+  }
+};
 VkResult Present(VkQueue queue, const VkPresentInfoKHR *info) {
-  std::lock_guard lock(mutex);
+  const auto callStart = GpuProfileEnabled() ? std::chrono::steady_clock::now()
+                                           : std::chrono::steady_clock::time_point{};
   if (!info)
     return Fail("Invalid Present arguments", VK_ERROR_INITIALIZATION_FAILED);
   const PresentExtras ex = ReadPresentExtras(info->pNext);
@@ -1953,34 +2024,50 @@ VkResult Present(VkQueue queue, const VkPresentInfoKHR *info) {
     signalAll(VK_ERROR_INITIALIZATION_FAILED);
     return Fail("Invalid Present arguments", VK_ERROR_INITIALIZATION_FAILED);
   }
-  std::vector<VkPipelineStageFlags> stages(info->waitSemaphoreCount,
-                                           VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+  thread_local PresentScratch reusable;
+  PresentScratch fallback;
+  auto &scratch = reusable.active ? fallback : reusable;
+  scratch.active = true;
+  struct ResetScratch { PresentScratch &s; ~ResetScratch() { s.Clear(); } } reset{scratch};
+  auto &stages = scratch.stages;
+  stages.assign(info->waitSemaphoreCount, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
   // Phase 1: validate each entry and record its release command. Validation
   // results are written to pResults immediately; the X11 handoff happens later
   // on the worker and deferred errors surface on the next Acquire/Present.
-  std::vector<VkCommandBuffer> commands;
-  std::vector<std::tuple<Swapchain *, uint32_t, uint32_t, VkFence>> accepted;
-  std::vector<Swapchain *> lockedChains;
-  std::vector<std::unique_lock<std::mutex>> chainLocks;
-  std::vector<VkResult> slot(info->swapchainCount, VK_ERROR_OUT_OF_DATE_KHR);
-  std::vector<char> take(info->swapchainCount, 0);
+  auto &commands = scratch.commands;
+  auto &accepted = scratch.accepted;
+  auto &owners = scratch.owners;
+  auto &lockedChains = scratch.lockedChains;
+  auto &chainLocks = scratch.chainLocks;
+  auto &slot = scratch.slot;
+  auto &take = scratch.take;
+  slot.assign(info->swapchainCount, VK_ERROR_OUT_OF_DATE_KHR);
+  take.assign(info->swapchainCount, 0);
+  owners.resize(info->swapchainCount);
+  {
+    std::lock_guard registryLock(mutex);
+    for (uint32_t n = 0; n < info->swapchainCount; ++n) {
+      auto it = chains.find(info->pSwapchains[n]);
+      if (it != chains.end()) owners[n] = it->second;
+    }
+  }
+  // Retain lifetime, then lock in a stable order outside the registry. Multiple
+  // queues presenting overlapping chain lists must not invert state locks.
+  for (const auto &owner : owners) if (owner) lockedChains.push_back(owner.get());
+  std::sort(lockedChains.begin(), lockedChains.end(), std::less<Swapchain *>{});
+  if (std::adjacent_find(lockedChains.begin(), lockedChains.end()) != lockedChains.end()) {
+    signalAll(VK_ERROR_INITIALIZATION_FAILED);
+    return Fail("Duplicate present swapchain", VK_ERROR_INITIALIZATION_FAILED);
+  }
+  for (auto *chain : lockedChains) chainLocks.emplace_back(chain->stateMutex);
   VkResult result = VK_SUCCESS;
   for (uint32_t n = 0; n < info->swapchainCount; ++n) {
     VkResult r = VK_ERROR_OUT_OF_DATE_KHR;
     if (ex.modes && ex.modes->pPresentModes[n] != VK_PRESENT_MODE_FIFO_KHR) {
       r = RejectValue("presentMode", ex.modes->pPresentModes[n]);
     } else {
-      auto it = chains.find(info->pSwapchains[n]);
-      if (it != chains.end()) {
-        auto &s = *it->second;
-        if (std::find(lockedChains.begin(), lockedChains.end(), &s) !=
-            lockedChains.end()) {
-          signalAll(VK_ERROR_INITIALIZATION_FAILED);
-          return Fail("Duplicate present swapchain",
-                      VK_ERROR_INITIALIZATION_FAILED);
-        }
-        lockedChains.push_back(&s);
-        chainLocks.emplace_back(s.stateMutex);
+      if (owners[n]) {
+        auto &s = *owners[n];
         uint32_t index = info->pImageIndices[n];
         if (s.deferredError != VK_SUCCESS) {
           r = s.deferredError;
@@ -2085,6 +2172,9 @@ VkResult Present(VkQueue queue, const VkPresentInfoKHR *info) {
     auto &s = *std::get<0>(a);
     const uint32_t index = std::get<1>(a);
     auto &i = s.images[index];
+    // Layout transitions become persistent only when the submit succeeded.
+    // A failed first release must retry UNDEFINED for the unorm staging image.
+    if (i.unormImage) i.unormInitialized = true;
     i.acquired = false;
     i.pending = true;
     const uint32_t serial = ++s.serial;
@@ -2102,6 +2192,7 @@ VkResult Present(VkQueue queue, const VkPresentInfoKHR *info) {
       WsiLog("[VEXA][X11-WSI] sync seq=%llu kind=enqueued image=%u serial=%u\n",
              static_cast<unsigned long long>(lastSyncSeq), index, serial);
     }
+    CpuProfile(s, s.presentCpu, "present-call-to-enqueue", callStart);
     s.jobs.push_back({completion, index, serial, std::get<3>(a),
                       std::chrono::steady_clock::now()});
     Wake(s);

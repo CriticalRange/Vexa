@@ -12,7 +12,7 @@ import tempfile
 VEXA_ROOT = Path(__file__).resolve().parents[1]
 PATCH_DIR = VEXA_ROOT / "scripts/patches"
 LOCK_FILE = VEXA_ROOT / "scripts/fex.lock.json"
-PATCHES = [PATCH_DIR / name for name in ("fex-vexa-exec.patch", "fex-vexa-exec-fd.patch", "fex-vexa-x11-sockets.patch", "fex-vexa-fd-ownership.patch", "fex-vexa-proton-fs.patch", "fex-vexa-proton-shm.patch", "fex-vexa-rootfs-open.patch", "fex-vexa-android-fsync.patch", "fex-vexa-android-pid.patch", "fex-vexa-android-mmap.patch", "fex-vexa-android-seccomp.patch", "fex-vexa-android-pkeys.patch", "fex-vexa-wine-direct-syscalls.patch", "fex-vexa-vulkan-inline-stages.patch", "fex-vexa-shader-preload.patch")]
+PATCHES = [PATCH_DIR / name for name in ("fex-vexa-exec.patch", "fex-vexa-exec-fd.patch", "fex-vexa-x11-sockets.patch", "fex-vexa-fd-ownership.patch", "fex-vexa-proton-fs.patch", "fex-vexa-proton-shm.patch", "fex-vexa-rootfs-open.patch", "fex-vexa-android-fsync.patch", "fex-vexa-android-pid.patch", "fex-vexa-android-mmap.patch", "fex-vexa-android-seccomp.patch", "fex-vexa-android-pkeys.patch", "fex-vexa-wine-direct-syscalls.patch", "fex-vexa-vulkan-inline-stages.patch", "fex-vexa-vulkan-bridge.patch", "fex-vexa-shader-preload.patch")]
 
 
 def run(root, *args):

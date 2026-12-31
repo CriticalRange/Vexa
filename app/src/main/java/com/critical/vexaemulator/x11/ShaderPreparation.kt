@@ -4,6 +4,7 @@ import android.content.Context
 import android.system.Os
 import java.io.File
 import java.io.RandomAccessFile
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,21 +35,43 @@ object ShaderPreparation {
             expected.isNotEmpty() && expected.all { (kind, count) -> compiled[kind] == count }
     }
 
+    internal fun contentHash(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    internal fun completionKey(databases: List<File>, tools: List<File>, cache: File): String? {
+        if (databases.isEmpty() || databases.any { !it.isFile } ||
+            !cache.isFile || cache.length() !in 32..(256L * 1024 * 1024) || tools.any { !it.isFile }
+        ) return null
+        // Content identities include the exact validated replay output (and therefore its UUID),
+        // every archive, native tool/layer builds and the replay policy/options version.
+        return (listOf("vexa-replay-v2:threads=2:no-compaction") +
+            (tools + databases + cache).map { "${it.name}:${contentHash(it)}" }).joinToString("\n")
+    }
+
     fun prepare(context: Context, appId: String): List<String> {
         message.value = null
-        require(appId.matches(Regex("[0-9]{1,20}")) && appId.any { it != '0' }) {
-            "Shader preparation needs a nonzero SteamAppId"
+        require((appId.matches(Regex("[0-9]{1,20}")) && appId.any { it != '0' }) ||
+            com.critical.vexaemulator.epic.EpicIdentity.validCacheKey(appId)) {
+            "Shader preparation needs a valid game cache identity"
         }
         val root = File(context.filesDir, "shadercache/$appId/v1").apply { mkdirs() }
-        val databases = root.listFiles().orEmpty().filter { it.isFile && it.extension == "foz" && it.name != "combined.tmp.foz" }.sortedBy { it.name }
         val tool = File(context.applicationInfo.nativeLibraryDir, "libvexashaderreplay.so")
         val started = System.currentTimeMillis()
         val cache = File(root, "driver.bin")
         val working = File(root, "preparing.bin")
         val logFile = File(root, "preload.log")
         val combined = File(root, "combined.tmp.foz")
-        val snapshots = databases.associateWith { it.length() to it.lastModified() }
-        val status = JSONObject().put("databases", databases.size).put("started", started)
+        val status = JSONObject().put("started", started)
         preparing.value = true
         message.value = "Checking shader cache"
         try {
@@ -57,6 +80,15 @@ object ShaderPreparation {
                 if (lock == null) {
                     status.put("state", "busy")
                 } else lock.use {
+                    val databases = root.listFiles().orEmpty().filter {
+                        it.isFile && it.extension == "foz" && it.name != "combined.tmp.foz"
+                    }.sortedBy { it.name }
+                    val tools = listOf(tool, File(context.applicationInfo.nativeLibraryDir, "libVkLayer_fossilize.so"))
+                    val inputHashes = databases.associate { it.name to contentHash(it) }
+                    status.put("databases", databases.size)
+                    // A cached header alone cannot establish the current driver's UUID.
+                    // Retain a content completion key for diagnostics; replay must validate
+                    // the current Vulkan device until a lightweight identity probe exists.
                     if (databases.isEmpty()) {
                         status.put("state", "first-run-recording")
                         message.value = "İlk çalıştırma: shader kaydı oyun sırasında oluşturulacak"
@@ -109,15 +141,15 @@ object ShaderPreparation {
                         if (finished && process.exitValue() == 0 && errors == 0 && working.length() >= 32) {
                             Os.rename(working.path, cache.path)
                         }
-                        if (complete && inputs == listOf(combined)) {
-                            val consolidated = File(root, "pipelines.foz")
-                            Os.rename(combined.path, consolidated.path)
-                            for (file in databases) {
-                                if (file != consolidated && file.parentFile == root &&
-                                    snapshots[file] == (file.length() to file.lastModified())) file.delete()
-                            }
-                            status.put("consolidated", true)
+                        // Capture writers may retain open archive descriptors across preparation.
+                        // Never unlink or replace their inputs without a shared quiescence protocol.
+                        val stable = databases.all { it.isFile && inputHashes[it.name] == contentHash(it) } &&
+                            root.listFiles().orEmpty().filter { it.isFile && it.extension == "foz" && it.name != combined.name }
+                                .map { it.name }.sorted() == databases.map { it.name }
+                        if (complete && stable) {
+                            completionKey(databases, tools, cache)?.let { status.put("completionKey", it) }
                         }
+                        status.put("inputsStable", stable).put("consolidated", false)
                         val count = compiled.values.sum()
                         message.value = if (complete) "$count pipeline hazır" else
                             "Shader hazırlığı tamamlanamadı · $count pipeline hazır"
@@ -131,6 +163,8 @@ object ShaderPreparation {
         } finally {
             active = null
             preparing.value = false
+            combined.delete()
+            working.delete()
             status.put("milliseconds", System.currentTimeMillis() - started).put("cacheBytes", cache.length())
             runCatching {
                 val report = File(root, "preload.json.tmp")

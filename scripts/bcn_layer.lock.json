@@ -1,0 +1,12 @@
+{
+  "source": "https://github.com/leegao/bcn_layer",
+  "commit": "50993a2d51772567de9c36de4d523652773f0899",
+  "localSource": "../bcn_layer",
+  "layer": "VK_LAYER_VEXA_bcn",
+  "library": "libVkLayer_VEXA_bcn.so",
+  "license": "MIT",
+  "slangVersion": "2026.22",
+  "slangWindowsArchiveSha256": "dd0c4a86bd44cdb7e9cf712af0c8ebf2fff1bba19fa5e3c128ff87384e8ff17b",
+  "slangWindowsCompilerSha256": "8ae8e2683a90427e07207864921492f620ff171d1a7a990fb120a5f66cfe5ef6",
+  "policy": "VEXA BC to ASTC mip-object cache v2; GPU SHA-256 Merkle keys; bounded same-session residency and asynchronous persistence"
+}

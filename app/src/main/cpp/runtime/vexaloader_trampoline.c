@@ -8,10 +8,13 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include "session_guard.h"
 
 typedef int (*VexaLoaderMainFn)(int argc, char **argv, char **envp);
 
 int main(int argc, char **argv, char **envp) {
+    if (argc == 3 && !strcmp(argv[1], "--vexa-watch-session"))
+        return vexa_watch_session(STDIN_FILENO, argv[2]);
     char self[1024];
     ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
     if (n <= 0) {

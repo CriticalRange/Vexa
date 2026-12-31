@@ -36,7 +36,8 @@ object ProtonLaunch {
         require(rootfs.path.startsWith(files.path + File.separator) && rootfs.isDirectory) {
             "Install the Proton rootfs in ${File(context.filesDir, "proton-rootfs")}"
         }
-        val appId =
+        val epicApp = request.launchEnv.lastOrNull { it.startsWith("VEXA_EPIC_APP=") }?.substringAfter('=')
+        val appId = if (epicApp != null) com.critical.vexaemulator.epic.EpicIdentity.key(epicApp) else
             request.launchEnv
                 .lastOrNull { it.startsWith("SteamAppId=") }
                 ?.substringAfter('=')
@@ -47,10 +48,13 @@ object ProtonLaunch {
         val temporary = File(context.filesDir, "wtmp").apply { mkdirs() }
         Os.chmod(temporary.path, 448)
         GuestInstaller.ensureCompatibilityHelper(context, rootfs)
+        val epicBackend = if (epicApp != null) com.critical.vexaemulator.epic.LegendaryBackend.install(context, rootfs) else null
         GuestInstaller.ensureGameGraphics(context, appId, File(request.executablePath))
         val shaderEnvironment = ShaderPreparation.prepare(context, appId)
+        val textureEnvironment = textureEnvironment(context.filesDir, context.applicationInfo.nativeLibraryDir, appId)
+        val hudProgramId = programId ?: if (com.critical.vexaemulator.epic.EpicIdentity.validCacheKey(appId)) appId else "steam-$appId"
         val hudEnvironment = performanceHudEnvironment(
-            VexaPrefs.detailedDxvkHudFor(programId ?: "steam-$appId"), request.launchEnv,
+            VexaPrefs.detailedDxvkHudFor(hudProgramId), request.launchEnv,
         )
         return request.copy(
             rootfsPath = rootfs.path,
@@ -65,12 +69,40 @@ object ProtonLaunch {
                     temporary = temporary.path,
                     socket = File(rootfs, "tmp/.X11-unix/X0").path,
                     overrides = request.launchEnv,
-                ) + shaderEnvironment + hudEnvironment,
+                ) + shaderEnvironment + textureEnvironment + hudEnvironment + if (epicBackend != null) listOf(
+                    GuestNetworkSnapshot.prepare(context),
+                    "VEXA_EPIC_GAMES_ROOT=${File(context.filesDir, "guests").path}",
+                    "LEGENDARY_CONFIG_PATH=${com.critical.vexaemulator.epic.LegendaryBackend.config(context).path}",
+                    "PYTHONPATH=${epicBackend.path}:${File(rootfs, "opt/vexa").path}",
+                    "PYTHONDONTWRITEBYTECODE=1",
+                    "EPIC_DNS_BRIDGE=${com.critical.vexaemulator.epic.EpicDnsBridge.start()}",
+                ) else emptyList(),
         )
     }
 
     internal fun performanceHudEnvironment(enabled: Boolean, overrides: List<String>): List<String> =
         if (enabled && overrides.none { it.startsWith("DXVK_HUD=") }) listOf("DXVK_HUD=full") else emptyList()
+
+    /** Shared with native ELF launches; each stable game identity owns its cache. */
+    internal fun textureEnvironment(files: File, nativeLibraries: String, gameKey: String): List<String> {
+        require(gameKey.matches(Regex("[A-Za-z0-9_-]{1,128}"))) { "Invalid texture cache game identity" }
+        val cache = File(files, "texturecache/$gameKey/v2").apply {
+            check(isDirectory || mkdirs()) { "Cannot create texture cache: $path" }
+        }
+        return listOf(
+            "VEXA_BCN_CACHE_DIR=${cache.path}",
+            "VEXA_BCN_DISK_MB=2048",
+            "VEXA_BCN_GPU_MB=64",
+            "VEXA_BCN_WORK_MB=32",
+            "VEXA_VULKAN_LAYER_PATH=$nativeLibraries",
+            "ENABLE_BCN_COMPUTE=1",
+            "BCN_TRANSCODE_TO_ASTC=1",
+            "BCN_TRANSCODE_TO_ETC2=0",
+            "BCN_PROFILE_TRANSFERS=0",
+            "BCN_PROFILE_MORE_TRANSFERS=0",
+            "BCN_SAMPLE_GPU_COUNTERS=0",
+        )
+    }
 
     internal fun sessionEnv(
         rootfs: String,
@@ -88,8 +120,6 @@ object ProtonLaunch {
                 "PATH=/usr/bin:/bin",
                 "WINEPREFIX=$prefix",
                 "TMPDIR=$temporary",
-                "SteamAppId=$appId",
-                "SteamGameId=$appId",
                 "VEXA_REAL_X11=1",
                 "VEXA_PROTON_DISPLAY_BACKEND=external-x11",
                 "VEXA_X11_VULKAN=1",
@@ -98,7 +128,9 @@ object ProtonLaunch {
                 "PROTON_NO_FSYNC=1",
                 "PROTON_USE_XALIA=0",
                 "PROTON_USE_ARM64=0",
-            )
+            ) + if (com.critical.vexaemulator.epic.EpicIdentity.validCacheKey(appId)) listOf(
+                "SteamAppId=0", "SteamGameId=0", "VEXA_COMPAT_ID=$appId",
+            ) else listOf("SteamAppId=$appId", "SteamGameId=$appId")
         // ESYNC is opt-in until device/game validation; unlike FSYNC it is not
         // blocked by our Android futex_waitv fallback.
         val esync = overrides.lastOrNull { it.startsWith("PROTON_NO_ESYNC=") }
@@ -114,6 +146,9 @@ object ProtonLaunch {
             "FEX_SMCCHECKS=full",
             "WINEDLLOVERRIDES=winepulse.drv=d",
         ).filterNot { it.substringBefore('=') in explicitKeys } else if (appId == "203160") listOf(
+            "WINEDEBUG=-all",
+        ).filterNot { it.substringBefore('=') in explicitKeys } else if (com.critical.vexaemulator.epic.EpicIdentity.validCacheKey(appId)) listOf(
+            "PROTON_LOG=0",
             "WINEDEBUG=-all",
         ).filterNot { it.substringBefore('=') in explicitKeys } else emptyList()
         val kept = (gameDefaults + overrides).filterNot { it.substringBefore('=') in pinnedKeys || it.startsWith("PROTON_NO_ESYNC=") }

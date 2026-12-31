@@ -1,0 +1,14 @@
+{
+  "bcn_layer": {
+    "path": "C:\\Users\\zeytu\\Documents\\bcn_layer",
+    "remote": "https://github.com/leegao/bcn_layer.git",
+    "head": "50993a2d51772567de9c36de4d523652773f0899",
+    "clean": true
+  },
+  "etc2_encode": {
+    "path": "C:\\Users\\zeytu\\Documents\\etc2_encode",
+    "remote": "https://github.com/leegao/etc2_encode.git",
+    "head": "a32883c1f5f66358403060e1f180714ee241dae6",
+    "clean": true
+  }
+}

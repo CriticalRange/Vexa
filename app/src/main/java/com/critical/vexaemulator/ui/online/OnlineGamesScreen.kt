@@ -235,8 +235,10 @@ private fun GameRow(
                 )
             }
             Spacer(Modifier.height(8.dp))
-            GameStatusLabel(currentGameStatus("steam-${game.appId}", ready =
-                GuestCatalog.find("steam-${game.appId}")?.fileName?.isNotBlank() == true,
+            val ready = game.installed ||
+                GuestCatalog.find("steam-${game.appId}")?.fileName?.isNotBlank() == true ||
+                GuestCatalog.userPrograms.any { it.steamAppId == game.appId.toString() && it.fileName.isNotBlank() }
+            GameStatusLabel(currentGameStatus("steam-${game.appId}", ready = ready,
                 owned = game.owned, detailsKnown = game.detailsReady, installable = game.installable))
         }
     }

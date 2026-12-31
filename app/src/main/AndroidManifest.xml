@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
@@ -37,6 +39,13 @@
             android:name=".AccountActivity"
             android:exported="false"
             android:theme="@style/Theme.VexaEmulator" />
+        <activity android:name=".EpicActivity" android:exported="false"
+            android:theme="@style/Theme.VexaEmulator" />
+        <service android:name=".epic.EpicTransferService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-requested Epic game download and verification" />
+        </service>
         <activity
             android:name=".LogsActivity"
             android:exported="false"

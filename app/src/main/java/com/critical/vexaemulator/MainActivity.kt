@@ -304,6 +304,7 @@ private fun LauncherScreen(resumeGeneration: Int) {
                 library.downloads.forEach { (appId, progress) ->
                     val title = library.games.find { it.appId == appId }?.name
                         ?: GuestCatalog.find("steam-$appId")?.title
+                        ?: GuestCatalog.userPrograms.firstOrNull { it.steamAppId == appId.toString() }?.title
                         ?: "App $appId"
                     key(appId) {
                         DownloadStatusBar(

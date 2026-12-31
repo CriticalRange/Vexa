@@ -6,9 +6,11 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="steam"/>
+        <exclude domain="file" path="epic"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="steam"/>
+        <exclude domain="file" path="epic"/>
     </device-transfer>
     <!--
     <device-transfer>

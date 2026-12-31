@@ -24,7 +24,7 @@ else:
         raise SystemExit('Fossilize patch conflicts with local changes; preserving checkout.')
 sdk = Path(os.environ.get('ANDROID_SDK_ROOT') or os.environ.get('ANDROID_HOME') or str(Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk'))
 ndk = Path(os.environ.get('ANDROID_NDK_ROOT') or sdk / 'ndk/30.0.16248370')
-cmake = sdk / 'cmake/4.1.2/bin/cmake.exe'
+cmake = sdk / ('cmake/4.1.2/bin/cmake.exe' if os.name == 'nt' else 'cmake/4.1.2/bin/cmake')
 if not cmake.exists(): cmake = Path(shutil.which('cmake') or 'cmake')
 ninja = cmake.parent / ('ninja.exe' if os.name == 'nt' else 'ninja')
 build = ROOT / 'build/fossilize-android'
@@ -36,11 +36,12 @@ run(cmake, '--build', build, '--target', 'VkLayer_fossilize', 'fossilize-replay'
 out = ROOT/'app/src/main/jniLibs/arm64-v8a'; out.mkdir(parents=True,exist_ok=True)
 llvm = ndk/'toolchains/llvm/prebuilt'/('windows-x86_64' if os.name=='nt' else 'linux-x86_64')/'bin'
 manifest = dict(lock)
+manifest['patchSha256'] = hashlib.sha256(patch.read_bytes()).hexdigest()
 manifest['binaries'] = {}
 for src, name in [('layer/libVkLayer_fossilize.so','libVkLayer_fossilize.so'),
                   ('cli/fossilize-replay','libvexashaderreplay.so'),('cli/fossilize-merge-db','libvexashadermerge.so')]:
     dest=out/name;shutil.copy2(build/src,dest)
     run(llvm/('llvm-strip.exe' if os.name=='nt' else 'llvm-strip'),'--strip-debug',dest)
     manifest['binaries'][name]=hashlib.sha256(dest.read_bytes()).hexdigest()
-(ROOT/'build/shader-tools-manifest.json').write_text(json.dumps(manifest,indent=2))
+(ROOT/'build/shader-tools-manifest.json').write_text(json.dumps(manifest,indent=2) + '\n', encoding='utf-8', newline='\n')
 print('Native shader capture, replay and merge tools staged.')

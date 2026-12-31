@@ -1,0 +1,92 @@
+{
+  "date": "2026-11-15",
+  "scope": "Offline source and saved-artifact performance audit; no phone or ADB use",
+  "requested_agent_model": "gpt-6.1-sol",
+  "requested_reasoning_effort": "medium",
+  "concurrent_subagent_limit": 3,
+  "repositories": {
+    "vexa": {
+      "path": "C:\\Users\\zeytu\\Documents\\vexa",
+      "head": "aece2f2b45d31451a157cdaa9269bf4ed3477d4e",
+      "note": "Audited working tree includes pre-existing uncommitted changes; HEAD alone is not source identity."
+    },
+    "FEX": {
+      "path": "C:\\Users\\zeytu\\Documents\\FEX",
+      "head": "a680ea977ddf6021df78c173175fda244a016bf1",
+      "note": "Audited working tree includes pre-existing uncommitted changes; HEAD alone is not source identity."
+    },
+    "dxvk": {
+      "path": "C:\\Users\\zeytu\\Documents\\dxvk",
+      "head": "c3dd74be6baec53786d4e064a572185b70347a17",
+      "note": "Audited working tree includes pre-existing uncommitted changes; HEAD alone is not source identity."
+    }
+  },
+  "source_changes_by_audit": false,
+  "apk_rebuilt_or_installed_by_audit": false,
+  "completed_reports": [
+    {
+      "file": "01-fex-jit.md",
+      "sha256": "00e0ccf31123162c9090ef82a7b527d4631b37d8cbdb37e0e0c16630d28fa286",
+      "bytes": 19674
+    },
+    {
+      "file": "02-sync.md",
+      "sha256": "0e082ae48533c449ec0024257815abc3a1748ccdf9f727ca7a9877ec9285e014",
+      "bytes": 17991
+    },
+    {
+      "file": "03-vulkan-bridge.md",
+      "sha256": "8f7a01082eda0f21fd090498f7d0cf2f7503196d613d5f24fe3abfec9f264730",
+      "bytes": 13868
+    },
+    {
+      "file": "04-wsi.md",
+      "sha256": "8b0c36f56200410ba2e7fd3f5942139a3ebae9fa03d0447f270a9fb9bcd514e3",
+      "bytes": 16339
+    },
+    {
+      "file": "05-dxvk.md",
+      "sha256": "624ceab19201fc47065c5b40812ace76dd2cf28a5b14564250f0e62c3658836f",
+      "bytes": 24355
+    },
+    {
+      "file": "06-shader-cache.md",
+      "sha256": "15d02a9fbd7839b17a90a48646cc921290dca216137a5f6b8c41fae1bc9f0fbe",
+      "bytes": 16821
+    },
+    {
+      "file": "07-memory.md",
+      "sha256": "72e5988b4740862deab2fc7a983a86e1a2e28d96c3f77dda99fc86a6384f870f",
+      "bytes": 18364
+    },
+    {
+      "file": "08-scheduling.md",
+      "sha256": "5e1713dbcb635fb5db5b53db67ea125dd60ae61a3346b8ec9f274d727bbfe53d",
+      "bytes": 13136
+    },
+    {
+      "file": "09-io-audio.md",
+      "sha256": "e0639a9cbcd91c9adbf8dbeea9568461425fdf1c6fea4ed096b952c750ffe2a4",
+      "bytes": 15104
+    },
+    {
+      "file": "10-build-observability.md",
+      "sha256": "f40fc42933328d56775fb437e3408a1b440792dedf63cf3db2a8d6ca468bba4e",
+      "bytes": 12637
+    }
+  ],
+  "completed_agent_tasks": [
+    "audit01_fex_jit",
+    "audit02_sync",
+    "audit03_vulkan_bridge",
+    "audit04_wsi",
+    "audit05_dxvk",
+    "audit06_shader_cache",
+    "audit07_memory",
+    "audit08_scheduling",
+    "audit09_io_audio",
+    "audit10_build_observability"
+  ],
+  "isolated_compilation": "Two O2 object files only; no production performance patch, APK rebuild or install.",
+  "inspection_incident": "llvm-objcopy rewrote linked build output; restored from untouched merged-native copy identical to unchanged APK member. See build/performance-audit-2026-11-15/inspection-restoration.json."
+}

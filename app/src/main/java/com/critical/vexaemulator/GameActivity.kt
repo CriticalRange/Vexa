@@ -608,20 +608,27 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun sendStartRuntime(request: LaunchRequest) {
-        val msg = Message.obtain(null, RuntimeIpc.MSG_START_RUNTIME).apply {
-            replyTo = uiMessenger
-            data = Bundle().apply {
-                putString(RuntimeIpc.KEY_EXECUTABLE, request.executablePath)
-                putString(RuntimeIpc.KEY_ROOTFS_PATH, request.rootfsPath)
-                putString(RuntimeIpc.KEY_THUNK_HOST_PATH, request.thunkHostPath)
-                putString(RuntimeIpc.KEY_THUNK_GUEST_PATH, request.thunkGuestPath)
-                putString(RuntimeIpc.KEY_WORKING_DIRECTORY, request.workingDirectory)
-                putString(RuntimeIpc.KEY_ARTIFACT_DIRECTORY, request.artifactDirectory)
-                putStringArrayList(RuntimeIpc.KEY_LAUNCH_ENV, ArrayList(request.launchEnv))
-                putStringArrayList(RuntimeIpc.KEY_LAUNCH_ARGS, ArrayList(request.launchArgs))
-            }
-        }
         try {
+            // Native ELF and PE games share the same Vulkan texture-cache path.
+            // A path digest also gives direct launches a stable, private identity.
+            val textureKey = "native-" + java.security.MessageDigest.getInstance("SHA-256")
+                .digest(request.executablePath.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            val textureEnvironment = if (request.launchEnv.any { it.startsWith("VEXA_BCN_CACHE_DIR=") })
+                emptyList() else ProtonLaunch.textureEnvironment(filesDir, applicationInfo.nativeLibraryDir, textureKey)
+            val msg = Message.obtain(null, RuntimeIpc.MSG_START_RUNTIME).apply {
+                replyTo = uiMessenger
+                data = Bundle().apply {
+                    putString(RuntimeIpc.KEY_EXECUTABLE, request.executablePath)
+                    putString(RuntimeIpc.KEY_ROOTFS_PATH, request.rootfsPath)
+                    putString(RuntimeIpc.KEY_THUNK_HOST_PATH, request.thunkHostPath)
+                    putString(RuntimeIpc.KEY_THUNK_GUEST_PATH, request.thunkGuestPath)
+                    putString(RuntimeIpc.KEY_WORKING_DIRECTORY, request.workingDirectory)
+                    putString(RuntimeIpc.KEY_ARTIFACT_DIRECTORY, request.artifactDirectory)
+                    putStringArrayList(RuntimeIpc.KEY_LAUNCH_ENV, ArrayList(textureEnvironment + request.launchEnv))
+                    putStringArrayList(RuntimeIpc.KEY_LAUNCH_ARGS, ArrayList(request.launchArgs))
+                }
+            }
             checkNotNull(serviceMessenger) { "Runtime service is not connected" }.send(msg)
         } catch (failure: Exception) {
             VexaLogger.log(LogLevel.ERROR, LogCategory.FAILURE, "Could not submit game launch: ${failure.message}")
@@ -766,6 +773,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         VexaPrefs.init(this)
         statusId?.let { GameStatuses.set(it, GamePhase.Starting) }
         startForegroundService(Intent(this, RuntimeService::class.java).apply {
@@ -1079,12 +1087,24 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     // dispatch method preserves normal UI delivery for keys we do not consume.
     @android.annotation.SuppressLint("GestureBackNavigation", "RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // Leave device volume controls to Android rather than routing them to the guest.
+        // Handle media volume before focused guest/Compose views can consume it.
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
             event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
             event.keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
         ) {
-            return super.dispatchKeyEvent(event)
+            if (event.action == KeyEvent.ACTION_DOWN &&
+                (event.keyCode != KeyEvent.KEYCODE_VOLUME_MUTE || event.repeatCount == 0)
+            ) {
+                val audio = getSystemService(android.media.AudioManager::class.java)
+                val direction = when (event.keyCode) {
+                    KeyEvent.KEYCODE_VOLUME_UP -> android.media.AudioManager.ADJUST_RAISE
+                    KeyEvent.KEYCODE_VOLUME_DOWN -> android.media.AudioManager.ADJUST_LOWER
+                    else -> android.media.AudioManager.ADJUST_TOGGLE_MUTE
+                }
+                audio?.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, direction,
+                    android.media.AudioManager.FLAG_SHOW_UI)
+            }
+            return true
         }
         Log.i(
             "VEXA-PAD",
@@ -1245,8 +1265,10 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (guestLaunchStarted) return
         guestLaunchStarted = true
         lifecycleScope.launch {
-            val steamAppId = program.env.firstOrNull { it.startsWith("SteamAppId=") }
+            val isEpic = program.env.any { it.startsWith("VEXA_EPIC_APP=") }
+            val steamAppId = if (isEpic) "" else program.env.firstOrNull { it.startsWith("SteamAppId=") }
                 ?.substringAfter("=")
+                ?.takeIf { id -> id.toLongOrNull()?.let { it > 0L } == true }
                 .orEmpty()
             if (steamAppId.isNotEmpty()) {
                 cloudDetail = "signing in to Steam"

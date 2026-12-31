@@ -89,8 +89,9 @@ object GuestInstaller {
             "VEXA_WORKDIR=${workDir.absolutePath}",
             "VEXA_ARTIFACTS=${artifacts.absolutePath}",
         )
+        val epic = baseEnv.any { it.startsWith("VEXA_EPIC_APP=") }
         val launchEnv = withRuntimeDir(rootfs, baseEnv) +
-            SteamworksHost.launchEnvironment(context, baseEnv) + loaderEnv
+            (if (epic) emptyList() else SteamworksHost.launchEnvironment(context, baseEnv)) + loaderEnv
 
         return LaunchRequest(
             executablePath = executable.absolutePath,
@@ -161,7 +162,7 @@ object GuestInstaller {
         // Install both guest ABIs into loader search directories. LD_PRELOAD uses
         // the soname so Wine's 32-bit children never inherit a 64-bit ELF path.
         for ((arch, multiarch) in listOf("x86_64" to "x86_64-linux-gnu", "i386" to "i386-linux-gnu")) {
-            for (helper in listOf("glxonce", "netif")) {
+            for (helper in listOf("glxonce", "netif", "netaddr")) {
                 val library = File(selected, "usr/lib/$multiarch/libvexa_$helper.so")
                 val bytes = context.assets.open("compat/$helper/$arch/libvexa_$helper.so").use { it.readBytes() }
                 if (!library.isFile || !library.readBytes().contentEquals(bytes)) {
@@ -183,11 +184,14 @@ object GuestInstaller {
                 audio.setReadable(true, false)
             }
         }
-        val sessionBytes = context.assets.open("compat/proton_session.py").use { it.readBytes() }
-        if (!session.isFile || !session.readBytes().contentEquals(sessionBytes)) {
-            session.parentFile?.mkdirs()
-            session.writeBytes(sessionBytes)
-            session.setReadable(true, false)
+        for (name in listOf("proton_session.py", "rockstar_cef.py")) {
+            val helper = File(session.parentFile, name)
+            val bytes = context.assets.open("compat/$name").use { it.readBytes() }
+            if (!helper.isFile || !helper.readBytes().contentEquals(bytes)) {
+                helper.parentFile?.mkdirs()
+                helper.writeBytes(bytes)
+                helper.setReadable(true, false)
+            }
         }
     }
 

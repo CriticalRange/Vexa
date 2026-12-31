@@ -1,6 +1,6 @@
 --- a/ThunkLibs/libvulkan/Host.cpp
 +++ b/ThunkLibs/libvulkan/Host.cpp
-@@ -49,6 +49,21 @@
+@@ -130,6 +130,22 @@
  #include <common/X11Manager.h>
  #endif
  
@@ -8,7 +8,8 @@
 +static void VexaShaderLayerPaths() {
 +  static std::once_flag once;
 +  std::call_once(once, [] {
-+    const char *path = getenv("VEXA_SHADER_LAYER_PATH");
++    const char *path = getenv("VEXA_VULKAN_LAYER_PATH");
++    if (!path) path = getenv("VEXA_SHADER_LAYER_PATH");
 +    if (!path) return;
 +    void *lib = dlopen("libgraphicsenv.so", RTLD_NOW | RTLD_LOCAL);
 +    if (!lib) return;
@@ -22,7 +23,7 @@
  static bool SetupInstance {};
  static std::mutex SetupMutex {};
  
-@@ -884,6 +899,9 @@
+@@ -990,6 +1006,9 @@
  }
  
  static VkResult FEXFN_IMPL(vkCreateInstance)(const VkInstanceCreateInfo* a_0, const VkAllocationCallbacks* a_1, guest_layout<VkInstance*> a_2) {
@@ -32,30 +33,55 @@
    const VkInstanceCreateInfo* vk_struct_base = a_0;
    for (const VkBaseInStructure* vk_struct = reinterpret_cast<const VkBaseInStructure*>(vk_struct_base); vk_struct->pNext;
         vk_struct = vk_struct->pNext) {
-@@ -924,6 +942,22 @@
+@@ -1030,12 +1049,47 @@
    if(VexaRealX11()){for(const char *name:{"VK_KHR_external_memory_capabilities","VK_KHR_get_physical_device_properties2"})if(std::none_of(filtered_exts.begin(),filtered_exts.end(),[&](const char *e){return strcmp(e,name)==0;}))filtered_exts.push_back(name);}
    patched.enabledExtensionCount = static_cast<uint32_t>(filtered_exts.size());
    patched.ppEnabledExtensionNames = filtered_exts.data();
 +  std::vector<const char*> cacheLayers;
 +  if (patched.enabledLayerCount) cacheLayers.assign(patched.ppEnabledLayerNames, patched.ppEnabledLayerNames + patched.enabledLayerCount);
-+  if (std::getenv("VEXA_SHADER_CACHE_DIR")) {
++  // Insert BC emulation before instance/device capability queries reach DXVK.
++  // Fossilize stays above BCn so replay captures game pipelines, not internal
++  // encoder pipelines whose descriptor/resource state is private to the layer.
++  const auto enableLayer = [&](const char *name, const char *directory, const char *tag) {
++    if (!directory || !*directory) return;
 +    uint32_t count = 0;
-+    if (LDR_PTR(vkEnumerateInstanceLayerProperties)(&count, nullptr) == VK_SUCCESS) {
-+      std::vector<VkLayerProperties> available(count);
-+      if (LDR_PTR(vkEnumerateInstanceLayerProperties)(&count, available.data()) == VK_SUCCESS &&
-+          std::any_of(available.begin(), available.end(), [](const auto &l) { return !strcmp(l.layerName, "VK_LAYER_fossilize"); })) {
-+        cacheLayers.push_back("VK_LAYER_fossilize");
-+        const auto status = std::string(getenv("VEXA_SHADER_CACHE_DIR")) + "/layer-enabled.txt";
-+        if (FILE *file = fopen(status.c_str(), "w")) { fputs("VK_LAYER_fossilize\n", file); fclose(file); }
-+        patched.enabledLayerCount = cacheLayers.size(); patched.ppEnabledLayerNames = cacheLayers.data();
-+        fprintf(stderr, "[VEXA][SHADER] Fossilize capture and persistent pipeline cache enabled\n");
-+      } else fprintf(stderr, "[VEXA][SHADER] Fossilize layer unavailable\n");
++    if (LDR_PTR(vkEnumerateInstanceLayerProperties)(&count, nullptr) != VK_SUCCESS) return;
++    std::vector<VkLayerProperties> available(count);
++    if (LDR_PTR(vkEnumerateInstanceLayerProperties)(&count, available.data()) != VK_SUCCESS ||
++        std::none_of(available.begin(), available.begin() + count, [&](const auto &l) { return !strcmp(l.layerName, name); })) {
++      fprintf(stderr, "[VEXA][%s] %s layer unavailable\n", tag, name);
++      return;
 +    }
-+  }
++    if (std::none_of(cacheLayers.begin(), cacheLayers.end(), [&](const char *l) { return !strcmp(l, name); }))
++      cacheLayers.push_back(name);
++    fprintf(stderr, "[VEXA][%s] %s requested\n", tag, name);
++  };
++  enableLayer("VK_LAYER_fossilize", std::getenv("VEXA_SHADER_CACHE_DIR"), "SHADER");
++  enableLayer("VK_LAYER_VEXA_bcn", std::getenv("VEXA_BCN_CACHE_DIR"), "TEXTURE");
++  patched.enabledLayerCount = static_cast<uint32_t>(cacheLayers.size());
++  patched.ppEnabledLayerNames = cacheLayers.empty() ? nullptr : cacheLayers.data();
    patched.flags &= ~static_cast<VkInstanceCreateFlags>(VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR);
    vk_struct_base = &patched;
  #endif
-@@ -1476,6 +1510,9 @@
+ 
+   VkInstance out;
+   auto ret = LDR_PTR(vkCreateInstance)(vk_struct_base, nullptr, &out);
++#if defined(BUILD_ANDROID)
++  if (ret == VK_SUCCESS) {
++    for (const auto &entry : {std::pair {"VEXA_SHADER_CACHE_DIR", "VK_LAYER_fossilize"},
++                              std::pair {"VEXA_BCN_CACHE_DIR", "VK_LAYER_VEXA_bcn"}}) {
++      const char *directory = std::getenv(entry.first);
++      if (directory && std::any_of(cacheLayers.begin(), cacheLayers.end(), [&](const char *l) { return !strcmp(l, entry.second); })) {
++        const auto status = std::string(directory) + "/layer-enabled.txt";
++        if (FILE *file = fopen(status.c_str(), "w")) { fprintf(file, "%s\n", entry.second); fclose(file); }
++      }
++    }
++  }
++#endif
+   *a_2.get_pointer() = to_guest(to_host_layout(out));
+   return ret;
+ }
+@@ -1985,6 +2039,9 @@
  }
  
  static PFN_vkVoidFunction FEXFN_IMPL(vkGetInstanceProcAddr)(VkInstance a_0, const char* a_1) {

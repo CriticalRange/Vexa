@@ -183,3 +183,10 @@ add_custom_command(TARGET vexavkcaps POST_BUILD
         ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/arm64-v8a
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:vexavkcaps>
         ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/arm64-v8a/libvexavkcaps.so)
+
+# Optimize VEXA-owned bridge code in native Debug builds as well. Keep debug
+# information and frame pointers for guest/native crash and CPU attribution.
+# Imported FEX archives and independently built DXVK retain their own policies.
+foreach(VEXA_NATIVE_TARGET vexa vexareserve vexasteam vexaloader vexavkcaps)
+    target_compile_options(${VEXA_NATIVE_TARGET} PRIVATE -O2 -g -fno-omit-frame-pointer)
+endforeach()

@@ -1,0 +1,36 @@
+# BC compressed residency: dedicated feasibility check
+
+Date: 2026-11-15. Active source: `C:/Users/zeytu/Documents/dxvk`. This check changed this report only. No DXVK source change, encoder dependency, device interaction, runtime staging, APK build, or commit was performed.
+
+## Result
+
+**The requirement that BC textures never remain expanded is still unresolved.** The upload and scratch changes in report 10 do not change persistent backing. A transparent BC-to-ASTC replacement is not established by the available implementation or evidence. An explicitly opted-in, lossy, immutable-color transcode is technically feasible as a separate feature, but it is not an exact replacement or an all-BC solution. This is a scope/correctness blocker for a narrow safe patch, not a claim that compressed residency is physically impossible.
+
+## Newly checked implementation constraints
+
+1. **Device feature enablement is missing.** `src/dxvk/dxvk_device_info.cpp:709-755` includes `textureCompressionBC` at 752, but no `textureCompressionASTC_LDR` or `textureCompressionETC2` in the active feature list. A future implementation must enable supported features and validate the exact target image/view formats, usage, dimensions, layers and filtering. Neither enabling an unsupported bit nor merely changing the mapped format implements a codec.
+2. **Saved evidence does not establish ASTC capability.** The saved `build/cef-diagnostics/GTA5_d3d11.log` repeatedly records BC=0. Filename/content searches of VEXA build/docs text/log/JSON and the active source found no saved ASTC LDR/ETC2 capability result. `build/vulkan-native-caps.log` contains only instance/robustness observations. `app/src/main/cpp/tools/vk_caps.cpp` can print these fields, but that source is not a measured result. No phone query was performed. Mali family expectations must not be reported as a verified enabled capability.
+3. **The format map is currently global.** `D3D11CommonTexture` uses `LookupFormat` and `LookupFamily` at `src/d3d11/d3d11_texture.cpp:23-24`. SRV creation independently uses global `LookupFormat` at `src/d3d11/d3d11_view_srv.cpp:76`. View validation uses it again at `d3d11_texture.cpp:330-331`. An immutable-only ASTC constructor change therefore also requires per-resource view mapping/families; otherwise the SRV still requests RGBA against ASTC backing.
+4. **Immutable does not eliminate copy/readback obligations.** D3D11 forbids immutable resources as copy destinations, but allows them as copy sources. Copying an opted-in ASTC-backed immutable BC resource into an ordinary RGBA-backed BC resource must remain valid. `DxvkContext::copyImage` currently selects the hardware path by default (`src/dxvk/dxvk_context.cpp:604-644`); it has no original-BC/ASTC provenance branch. Original packed BC bytes and their subresource/pitch metadata must survive for exact immutable-to-staging or bit reinterpretation copies. ASTC decode cannot reconstruct the original BC bitstream. The existing BC-to-buffer readback already logs unimplemented at `dxvk_context.cpp:723-725`; the new feature must not present that gap as solved.
+5. **The encoder is not a byte-level transcode.** Arm's API accepts uncompressed RGBA pixel arrays and returns encoded blocks; mip chains/arrays are caller-managed. BC decode is still necessary before ASTC encoding. Its API is tied to the pinned source version, contexts have setup/working-memory cost, SIMD selection is compile-time and caller-validated, and caller-owned worker synchronization is required. Adding an encoder call to the render-critical upload path creates new CPU work; a desktop build cannot establish its mobile streaming cost.
+
+## A sound bounded feature would need all of the following
+
+- A pinned Arm source revision/license and portable scalar/SIMD build configuration for both supported guest architectures. No incidental host executable dependency.
+- Explicit opt-in accepting additional compression error; initially only nonshared, nontiled, single-sample immutable 2D BC1/2/3/7 resources with complete initial subresource data. Color intent cannot be inferred just from BC1/3/7: engines may store masks or arbitrary data there.
+- Queried/enabled ASTC LDR support, target-specific image-format checks, resource-local linear/sRGB views, proper format-family validation, and fallback on every unsupported case.
+- Exact original BC backing and copy routing for source-copy/readback semantics, with a memory cap and correct cleanup. For full blocks ASTC 4x4 adds 16 bytes to the retained 8-byte BC1 or 16-byte BC2/3/7 block: respectively 3x or 2x original packed payload when both are retained. This remains smaller than RGBA8, but is not original-BC size. Tail rounding changes the ratios.
+- Complete mips/layers, pitch/edge tests, alpha-test coverage tests, linear/sRGB view tests, immutable-to-default and immutable-to-staging copies, and bit-compatible copy tests. Quality/alpha acceptance criteria must be explicit. CPU decode comparison alone does not certify the actual GPU's ASTC decode rounding/filtering.
+- Content-addressed/versioned cache keyed by packed bytes, source/view format policy, dimensions and encoder version/settings; bounded workers/cache memory and predictable first-use behavior. Synchronous encoding adds latency; retaining RGBA while a background job runs temporarily violates the strict never-expanded requirement. Waiting for encoding instead trades memory for startup/streaming latency and must be measured.
+
+BC4/5 signed channels and BC6H HDR require separate representations and sampling semantics. Arm documents no signed BC6 endpoint equivalent. A software BC sampler over packed buffers would avoid permanent expansion without lossy recoding, but requires compiler/descriptor/sampling work covering filtering, LOD, derivatives, gathers, cube/array addressing and all BC decode modes. Moving decode into every texture sample is a different architecture with unmeasured GPU cost, not an upload optimization.
+
+## Primary references checked live
+
+- [Arm ASTC format overview](https://github.com/ARM-software/astc-encoder/blob/main/Docs/FormatOverview.md): lossy compression and fixed 128-bit blocks, including ASTC 4x4 at 8 bits/texel.
+- [Arm encoding guidance](https://github.com/ARM-software/astc-encoder/blob/main/Docs/Encoding.md): BC channel mappings, punch-through-alpha distinction, no signed BC6 equivalent, decode-rounding considerations and sRGB behavior.
+- [Arm codec API](https://github.com/ARM-software/astc-encoder/blob/main/Source/astcenc.h): pixel inputs, per-image contexts, caller-managed mip/array handling, threading and compile-time SIMD requirements.
+- [Microsoft CopyResource contract](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-copyresource): immutable destination restriction and compatible-format copy semantics; immutable sources are allowed.
+- [Vulkan physical-device features](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceFeatures.html): distinct ETC2, ASTC LDR and BC feature fields and format/filter guarantees.
+
+No benchmark or conformance result is claimed. No dead opt-in toggle or untested lossy default was added merely to label the residency issue fixed.

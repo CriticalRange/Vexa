@@ -65,6 +65,7 @@ import com.critical.vexaemulator.logging.LogLevel
 import com.critical.vexaemulator.logging.VexaLogger
 import com.critical.vexaemulator.steam.library.SteamBuild
 import com.critical.vexaemulator.steam.library.SteamLibrary
+import com.critical.vexaemulator.steam.library.InstalledSteamPrograms
 import com.critical.vexaemulator.ui.DownloadStatusBar
 import com.critical.vexaemulator.ui.MetaItem
 import com.critical.vexaemulator.ui.MetadataRow
@@ -133,6 +134,7 @@ class ProgramActivity : ComponentActivity() {
             val appId = intent.getIntExtra(EXTRA_APP_ID, 0)
             if (appId <= 0) return null
             GuestCatalog.find("steam-$appId")?.let { return it }
+            GuestCatalog.userPrograms.firstOrNull { it.steamAppId == appId.toString() }?.let { return it }
             val known = SteamLibrary.state.value.games.find { it.appId == appId }
             return com.critical.vexaemulator.guest.GuestProgram(
                 id = "steam-$appId",
@@ -152,7 +154,6 @@ private fun ProgramScreen(
     onBack: () -> Unit,
     onStart: (com.critical.vexaemulator.guest.GuestProgram) -> Unit,
 ) {
-    val programId = program.id
     val c = VexaTheme.colors
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -164,10 +165,15 @@ private fun ProgramScreen(
     // The screen is opened before the depot exists, so keep reading the catalog after install.
     val launch = GuestCatalog.find(program.id)?.takeIf { it.fileName.isNotBlank() }
         ?: appId?.let { GuestCatalog.find("steam-$it") }?.takeIf { it.fileName.isNotBlank() }
+        ?: appId?.let { id -> GuestCatalog.userPrograms.firstOrNull { it.steamAppId == id.toString() && it.fileName.isNotBlank() } }
         ?: program.takeIf { it.fileName.isNotBlank() }
+    val described = launch ?: program
+    val programId = described.id
     val canStart = launch != null
     val listed = appId?.let { id -> library.games.find { it.appId == id } }
-    val canDownload = appId != null && !canStart && progress == null && listed?.installed != true &&
+    val installedLinux = appId?.let { InstalledSteamPrograms.hasBuild(context, it, SteamBuild.Linux) } == true
+    val installedWindows = appId?.let { InstalledSteamPrograms.hasBuild(context, it, SteamBuild.Windows) } == true
+    val canDownload = appId != null && progress == null && (!installedLinux || !installedWindows) &&
         listed?.installable != false && listed?.owned != false
     val status = currentGameStatus(program.id, program.steamAppId, canStart,
         owned = listed?.owned != false, detailsKnown = listed?.detailsReady != false,
@@ -175,11 +181,11 @@ private fun ProgramScreen(
     val sessionActive = status.phase == GamePhase.Starting || status.phase == GamePhase.Running
     val details = rememberSteamDetails(program)
     var showTechnical by remember(programId) { mutableStateOf(false) }
-    var vulkan by remember { mutableStateOf(VexaPrefs.vulkanFor(programId)) }
-    var pad by remember { mutableStateOf(VexaPrefs.padFor(programId)) }
-    var uncapped by remember { mutableStateOf(VexaPrefs.uncappedFor(programId)) }
-    var detailedHud by remember { mutableStateOf(VexaPrefs.detailedDxvkHudFor(programId)) }
-    var stretch by remember { mutableStateOf(VexaPrefs.stretchFor(programId)) }
+    var vulkan by remember(programId) { mutableStateOf(VexaPrefs.vulkanFor(programId)) }
+    var pad by remember(programId) { mutableStateOf(VexaPrefs.padFor(programId)) }
+    var uncapped by remember(programId) { mutableStateOf(VexaPrefs.uncappedFor(programId)) }
+    var detailedHud by remember(programId) { mutableStateOf(VexaPrefs.detailedDxvkHudFor(programId)) }
+    var stretch by remember(programId) { mutableStateOf(VexaPrefs.stretchFor(programId)) }
     var actionHeight by remember { mutableIntStateOf(0) }
     val actionBottom = with(LocalDensity.current) { actionHeight.toDp() } + 16.dp
     BoxWithConstraints(Modifier.fillMaxSize().background(c.bgBase)) {
@@ -195,7 +201,6 @@ private fun ProgramScreen(
             Spacer(Modifier.height(4.dp))
             SubscreenHeader(title = "Game details", onBack = onBack)
             Spacer(Modifier.height(16.dp))
-            val described = launch ?: program
             val platform =
                 described.platformName(
                     File(CustomGuestStore.guestDir(context, described.id), described.fileName),
@@ -206,7 +211,7 @@ private fun ProgramScreen(
                 color = c.textSecondary,
                 modifier = Modifier.clickable { showTechnical = !showTechnical }.padding(vertical = 16.dp),
             )
-            if (showTechnical) ProgramDetailCard(program)
+            if (showTechnical) ProgramDetailCard(described)
             Spacer(Modifier.height(8.dp))
             SectionLabel(text = "This game")
             Spacer(Modifier.height(12.dp))
@@ -330,13 +335,19 @@ private fun ProgramScreen(
                     onClick = { launch?.let(onStart) },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                canDownload -> {
-                    val detailsKnown = listed?.detailsReady == true
-                    DownloadBuildRow(
-                        linuxEnabled = !detailsKnown || listed?.linuxAvailable == true,
-                        windowsEnabled = !detailsKnown || listed?.windowsAvailable == true,
-                        onInstall = { build -> appId?.let { SteamLibrary.install(context, it, build) } },
-                    )
+            }
+            if (!sessionActive && appId != null && progress == null) {
+                val variants = GuestCatalog.userPrograms.filter { it.steamAppId == appId.toString() && it.id != launch?.id && it.fileName.isNotBlank() }
+                variants.forEach { variant ->
+                    Spacer(Modifier.height(8.dp))
+                    SecondaryButton("Play ${variant.system?.replaceFirstChar { it.uppercase() } ?: "other"} build", { onStart(variant) }, Modifier.fillMaxWidth())
+                }
+                val detailsKnown = listed?.detailsReady == true
+                val linuxAvailable = !installedLinux && (!detailsKnown || listed?.linuxAvailable == true)
+                val windowsAvailable = !installedWindows && (!detailsKnown || listed?.windowsAvailable == true)
+                if (canDownload && (linuxAvailable || windowsAvailable)) {
+                    Spacer(Modifier.height(8.dp))
+                    DownloadBuildRow(linuxAvailable, windowsAvailable) { build -> SteamLibrary.install(context, appId, build) }
                 }
             }
         }

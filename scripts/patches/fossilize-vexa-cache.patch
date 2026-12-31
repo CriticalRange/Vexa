@@ -33,11 +33,54 @@ index 07c3ffd..0280b0a 100644
  		if (!device->get_feature_filter().graphics_pipeline_is_supported(work_item.create_info.graphics_create_info))
  		{
  			LOGW("Graphics pipeline %016" PRIx64 " is not supported by current device, skipping.\n", work_item.hash);
+diff --git a/fossilize_db.cpp b/fossilize_db.cpp
+index 6aa3e5c..dff0a1d 100644
+--- a/fossilize_db.cpp
++++ b/fossilize_db.cpp
+@@ -43,6 +43,7 @@
+ #include <memory>
+ #include <mutex>
+ #include <atomic>
++#include <chrono>
+ #include <dirent.h>
+ 
+ #include "fossilize_inttypes.h"
+@@ -2100,17 +2101,19 @@ struct ConcurrentDatabase : DatabaseInterface
+ 
+ 		if (need_writeonly_database)
+ 		{
+-			// Lazily create a new database. Open the database file exclusively to work concurrently with other processes.
+-			// Don't try forever.
+-			for (unsigned index = 1; index < 256 && !writeonly_interface; index++)
+-			{
+-				std::string write_path = base_path + "." + std::to_string(index) + ".foz";
+-				writeonly_interface.reset(create_stream_archive_database(write_path.c_str(), DatabaseMode::ExclusiveOverWrite));
+-				if (!writeonly_interface->prepare())
+-					writeonly_interface.reset();
+-			}
+-
+-			need_writeonly_database = false;
++            // Exclusive creation is the collision authority, not a fixed 255-slot namespace.
++            // Timestamp + process-local counter avoids exhausted legacy numbered shards.
++            static std::atomic<uint64_t> sequence{0};
++            uint64_t seed = uint64_t(std::chrono::high_resolution_clock::now().time_since_epoch().count()) +
++                            sequence.fetch_add(256, std::memory_order_relaxed);
++            for (unsigned attempt = 0; attempt < 256 && !writeonly_interface; attempt++) {
++                std::string write_path = base_path + "." + std::to_string(seed + attempt) + ".foz";
++                writeonly_interface.reset(create_stream_archive_database(write_path.c_str(), DatabaseMode::ExclusiveOverWrite));
++                if (!writeonly_interface->prepare()) writeonly_interface.reset();
++            }
++            // An IO failure is retryable on the next capture; do not permanently disable recording.
++            need_writeonly_database = !writeonly_interface;
++            if (!writeonly_interface) LOGE("Unable to allocate a unique capture shard; will retry.\n");
+ 		}
+ 
+ 		if (writeonly_interface)
 diff --git a/layer/device.cpp b/layer/device.cpp
-index e0463dc..0ccadbd 100644
+index e0463dc..fe47e8b 100644
 --- a/layer/device.cpp
 +++ b/layer/device.cpp
-@@ -26,6 +26,11 @@
+@@ -26,6 +26,13 @@
  #include "utils.hpp"
  #include <cinttypes>
  #include <stdlib.h>
@@ -46,10 +89,12 @@ index e0463dc..0ccadbd 100644
 +#include <vector>
 +#include <chrono>
 +#include <unistd.h>
++#include <sys/file.h>
++#include <fcntl.h>
  
  namespace Fossilize
  {
-@@ -87,6 +92,66 @@ void Device::init(VkPhysicalDevice gpu_, VkDevice device_, Instance *pInstance_,
+@@ -87,6 +94,172 @@ void Device::init(VkPhysicalDevice gpu_, VkDevice device_, Instance *pInstance_,
  		pInstanceTable->GetPhysicalDeviceProperties(gpu, &props2.properties);
  	}
  
@@ -59,57 +104,163 @@ index e0463dc..0ccadbd 100644
  }
 +
 +namespace Fossilize {
-+void Device::initDiskCache(const VkPhysicalDeviceProperties &props) {
-+    const char *dir = getenv("VEXA_SHADER_CACHE_DIR");
-+    if (!dir || strncmp(dir, "/data/", 6)) return;
-+    diskPath = std::string(dir) + "/driver.bin";
++namespace {
++constexpr size_t MaxCacheBytes = 256 * 1024 * 1024;
++std::vector<unsigned char> readCache(const std::string &path) {
 +    std::vector<unsigned char> bytes;
-+    if (FILE *f = fopen(diskPath.c_str(), "rb")) {
-+        fseek(f, 0, SEEK_END); long n = ftell(f); rewind(f);
-+        if (n >= 32 && n <= 256 * 1024 * 1024) {
-+            bytes.resize(n);
-+            if (fread(bytes.data(), 1, n, f) != size_t(n)) bytes.clear();
++    if (FILE *f = fopen(path.c_str(), "rb")) {
++        if (fseek(f, 0, SEEK_END) == 0) {
++            long n = ftell(f); rewind(f);
++            if (n >= 32 && size_t(n) <= MaxCacheBytes) {
++                bytes.resize(size_t(n));
++                if (fread(bytes.data(), 1, bytes.size(), f) != bytes.size()) bytes.clear();
++            }
 +        }
 +        fclose(f);
 +    }
-+    if (!bytes.empty()) {
-+        uint32_t header[4]; memcpy(header, bytes.data(), 16);
-+        if (header[0] != 32 || header[1] != 1 || header[2] != props.vendorID ||
-+            header[3] != props.deviceID || memcmp(bytes.data()+16, props.pipelineCacheUUID, 16)) bytes.clear();
-+    }
++    return bytes;
++}
++bool compatible(const std::vector<unsigned char> &bytes, const unsigned char *header) {
++    return bytes.size() >= 32 && memcmp(bytes.data(), header, 32) == 0;
++}
++bool snapshot(VkDevice device, VkPipelineCache cache, PFN_vkGetPipelineCacheData get,
++              std::vector<unsigned char> &bytes) {
++    size_t size = 0;
++    if (get(device, cache, &size, nullptr) != VK_SUCCESS || size < 32 || size > MaxCacheBytes) return false;
++    bytes.resize(size);
++    if (get(device, cache, &size, bytes.data()) != VK_SUCCESS) return false;
++    bytes.resize(size);
++    return size >= 32;
++}
++}
++void Device::initDiskCache(const VkPhysicalDeviceProperties &props) {
++    const char *dir = getenv("VEXA_SHADER_CACHE_DIR");
++    if (!dir || strncmp(dir, "/data/", 6)) return;
++    unsigned char header[32]; uint32_t words[4] = {32, 1, props.vendorID, props.deviceID};
++    memcpy(header, words, 16); memcpy(header + 16, props.pipelineCacheUUID, 16);
++    // Separate incompatible devices/drivers, while importing the replay seed.
++    char identity[65];
++    for (unsigned i = 0; i < 32; i++) snprintf(identity + 2*i, 3, "%02x", header[i]);
++    diskPath = std::string(dir) + "/driver." + identity + ".bin";
 +    auto create = reinterpret_cast<PFN_vkCreatePipelineCache>(pTable->GetDeviceProcAddr(device, "vkCreatePipelineCache"));
++    auto destroy = reinterpret_cast<PFN_vkDestroyPipelineCache>(pTable->GetDeviceProcAddr(device, "vkDestroyPipelineCache"));
++    auto merge = reinterpret_cast<PFN_vkMergePipelineCaches>(pTable->GetDeviceProcAddr(device, "vkMergePipelineCaches"));
 +    VkPipelineCacheCreateInfo info = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
-+    info.initialDataSize = bytes.size(); info.pInitialData = bytes.data();
-+    if (create(device, &info, nullptr, &diskCache) != VK_SUCCESS) diskCache = VK_NULL_HANDLE;
-+    fprintf(stderr, "[VEXA][SHADER] disk-cache loaded=%zu enabled=%d driver=%u\n", bytes.size(), diskCache != VK_NULL_HANDLE, props.driverVersion);
++    if (create(device, &info, nullptr, &diskCache) != VK_SUCCESS) { diskCache = VK_NULL_HANDLE; return; }
++    size_t loaded = 0;
++    for (const auto &path : {std::string(dir) + "/driver.bin", diskPath}) {
++        auto bytes = readCache(path);
++        if (!compatible(bytes, header)) continue;
++        info.initialDataSize = bytes.size(); info.pInitialData = bytes.data();
++        VkPipelineCache imported = VK_NULL_HANDLE;
++        VkResult result = create(device, &info, nullptr, &imported);
++        if (result == VK_SUCCESS) {
++            result = merge(device, diskCache, 1, &imported);
++            if (result == VK_SUCCESS) loaded += bytes.size();
++            destroy(device, imported, nullptr);
++        }
++        if (result != VK_SUCCESS)
++            fprintf(stderr, "[VEXA][SHADER] rejected cache %s result=%d; retaining empty/valid cache\n", path.c_str(), result);
++    }
++    fprintf(stderr, "[VEXA][SHADER] disk-cache loaded=%zu enabled=1 driver=%u\n", loaded, props.driverVersion);
 +    if (FILE *events = fopen((std::string(dir) + "/cache-events.log").c_str(), "a")) {
-+        fprintf(events, "pid=%d loaded=%zu enabled=%d driver=%u\n", getpid(), bytes.size(), diskCache != VK_NULL_HANDLE, props.driverVersion);
++        fprintf(events, "pid=%d loaded=%zu enabled=1 driver=%u path=%s\n", getpid(), loaded, props.driverVersion, diskPath.c_str());
 +        fclose(events);
 +    }
-+
++    diskWriterStarted = pthread_create(&diskWriter, nullptr, [](void *opaque) -> void * {
++        static_cast<Device *>(opaque)->diskWriterMain(); return nullptr;
++    }, this) == 0;
++    if (!diskWriterStarted)
++        fprintf(stderr, "[VEXA][SHADER] persistence worker unavailable; cache remains memory-only\n");
 +}
++// Called with diskMutex held by the pipeline wrappers. Never performs file IO.
 +void Device::saveDiskCache(bool force) {
 +    if (!diskCache) return;
 +    uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 +    if (!force && ++diskCalls != 1 && diskCalls % 128 && now - diskLastSave < 5000) return;
 +    diskLastSave = now;
++    diskPending = true;
++    diskWake.notify_one();
++}
++void Device::diskWriterMain() {
 +    auto get = reinterpret_cast<PFN_vkGetPipelineCacheData>(pTable->GetDeviceProcAddr(device, "vkGetPipelineCacheData"));
-+    size_t size = 0;
-+    if (get(device, diskCache, &size, nullptr) != VK_SUCCESS || size > 256*1024*1024 || size < 32) return;
-+    std::vector<unsigned char> bytes(size);
-+    if (get(device, diskCache, &size, bytes.data()) != VK_SUCCESS) return;
-+    auto temp = diskPath + ".tmp." + std::to_string(getpid());
-+    if (FILE *f = fopen(temp.c_str(), "wb")) {
-+        bool ok = fwrite(bytes.data(), 1, size, f) == size;
-+        ok = fclose(f) == 0 && ok;
-+        if (ok && rename(temp.c_str(), diskPath.c_str()) == 0)
-+            fprintf(stderr, "[VEXA][SHADER] disk-cache saved=%zu\n", size);
-+        else unlink(temp.c_str());
++    auto create = reinterpret_cast<PFN_vkCreatePipelineCache>(pTable->GetDeviceProcAddr(device, "vkCreatePipelineCache"));
++    auto destroy = reinterpret_cast<PFN_vkDestroyPipelineCache>(pTable->GetDeviceProcAddr(device, "vkDestroyPipelineCache"));
++    auto merge = reinterpret_cast<PFN_vkMergePipelineCaches>(pTable->GetDeviceProcAddr(device, "vkMergePipelineCaches"));
++    std::vector<unsigned char> previous;
++    for (;;) {
++        std::vector<unsigned char> bytes;
++        bool stopping;
++        {
++            std::unique_lock<std::mutex> lock(diskMutex);
++            diskWake.wait(lock, [&] { return diskPending || diskStopping; });
++            stopping = diskStopping; diskPending = false;
++            // vkGetPipelineCacheData must not overlap modifications of diskCache.
++            if (!snapshot(device, diskCache, get, bytes)) {
++                if (stopping) break;
++                continue;
++            }
++        }
++        // One worker and one coalesced request prevent an unbounded snapshot queue.
++        // Each blob is capped at MaxCacheBytes (previous, snapshot, latest and output).
++        // No Vulkan access to the live cache or file IO under diskMutex below.
++        if (bytes != previous) {
++            int fd = open((diskPath + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
++            if (fd >= 0 && flock(fd, LOCK_EX) == 0) {
++                auto latest = readCache(diskPath);
++                bool ok = true;
++                VkPipelineCache merged = VK_NULL_HANDLE, source = VK_NULL_HANDLE;
++                VkPipelineCacheCreateInfo info = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
++                info.initialDataSize = bytes.size(); info.pInitialData = bytes.data();
++                ok = create(device, &info, nullptr, &merged) == VK_SUCCESS;
++                if (!latest.empty() || access(diskPath.c_str(), F_OK) == 0) {
++                    // Never replace another process's contribution unless a real Vulkan merge succeeds.
++                    bool rejected = !compatible(latest, bytes.data());
++                    info.initialDataSize = latest.size(); info.pInitialData = latest.data();
++                    if (ok && !rejected) rejected = create(device, &info, nullptr, &source) != VK_SUCCESS;
++                    if (ok && rejected) {
++                        // Preserve rejected data for diagnosis, then recover from our valid snapshot.
++                        std::string quarantine = diskPath + ".rejected.XXXXXX";
++                        int q = mkstemp(&quarantine[0]);
++                        if (q >= 0) close(q);
++                        ok = q >= 0 && rename(diskPath.c_str(), quarantine.c_str()) == 0;
++                        if (!ok && q >= 0) unlink(quarantine.c_str());
++                        if (ok) fprintf(stderr, "[VEXA][SHADER] rejected cache preserved at %s\n", quarantine.c_str());
++                    } else if (ok) ok = merge(device, merged, 1, &source) == VK_SUCCESS;
++                }
++                std::vector<unsigned char> output;
++                if (ok) ok = snapshot(device, merged, get, output);
++                if (source) destroy(device, source, nullptr);
++                if (merged) destroy(device, merged, nullptr);
++                std::string temp = diskPath + ".tmp.XXXXXX";
++                int out = ok ? mkstemp(&temp[0]) : -1;
++                if (out >= 0) {
++                    FILE *f = fdopen(out, "wb");
++                    if (f) {
++                        ok = fwrite(output.data(), 1, output.size(), f) == output.size();
++                        ok = fclose(f) == 0 && ok;
++                    } else { close(out); ok = false; }
++                    if (ok) ok = rename(temp.c_str(), diskPath.c_str()) == 0;
++                    if (!ok) unlink(temp.c_str());
++                    else previous = bytes;
++                } else ok = false;
++                if (!ok) fprintf(stderr, "[VEXA][SHADER] cache publication failed; existing cache preserved\n");
++                flock(fd, LOCK_UN);
++            }
++            if (fd >= 0) close(fd);
++        }
++        if (stopping) break;
 +    }
 +}
 +void Device::closeDiskCache() {
++    {
++        std::lock_guard<std::mutex> lock(diskMutex);
++        diskStopping = true;
++        diskWake.notify_one();
++    }
++    // Join before vkDestroyDevice: the worker owns private Vulkan caches too.
++    if (diskWriterStarted) pthread_join(diskWriter, nullptr);
 +    std::lock_guard<std::mutex> lock(diskMutex);
-+    saveDiskCache(true);
 +    if (diskCache) {
 +        auto destroy = reinterpret_cast<PFN_vkDestroyPipelineCache>(pTable->GetDeviceProcAddr(device, "vkDestroyPipelineCache"));
 +        destroy(device, diskCache, nullptr); diskCache = VK_NULL_HANDLE;
@@ -117,19 +268,21 @@ index e0463dc..0ccadbd 100644
 +}
 +}
 diff --git a/layer/device.hpp b/layer/device.hpp
-index 2998a55..611ce6e 100644
+index 2998a55..42413c8 100644
 --- a/layer/device.hpp
 +++ b/layer/device.hpp
-@@ -24,6 +24,8 @@
+@@ -24,6 +24,10 @@
  
  #include "dispatch_helper.hpp"
  #include <atomic>
 +#include <mutex>
 +#include <string>
++#include <pthread.h>
++#include <condition_variable>
  
  namespace Fossilize
  {
-@@ -33,6 +35,15 @@ class Device
+@@ -33,6 +37,21 @@ class Device
  {
  public:
  	Device();
@@ -141,6 +294,12 @@ index 2998a55..611ce6e 100644
 +    std::string diskPath;
 +    unsigned diskCalls = 0;
 +    uint64_t diskLastSave = 0;
++    std::condition_variable diskWake;
++    pthread_t diskWriter{};
++    bool diskWriterStarted = false;
++    bool diskPending = false;
++    bool diskStopping = false;
++    void diskWriterMain();
 +
  
  	void init(VkPhysicalDevice gpu, VkDevice device,

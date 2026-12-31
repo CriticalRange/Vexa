@@ -7,4 +7,5 @@
 -->
 <full-backup-content>
     <exclude domain="file" path="steam"/>
+    <exclude domain="file" path="epic"/>
 </full-backup-content>

@@ -16,9 +16,9 @@ import time
 def main():
     if len(sys.argv) < 3:
         raise RuntimeError("usage: proton_session.py PROTON_DIRECTORY GAME [ARG ...]")
-    proton = Path(sys.argv[1])
+    proton = Path(sys.argv[1]).resolve()
     game = sys.argv[2]
-    data = Path(os.environ["STEAM_COMPAT_DATA_PATH"])
+    data = Path(os.environ["STEAM_COMPAT_DATA_PATH"]).resolve()
     # This is deliberately outside pfx: Proton owns and may migrate that tree.
     data.mkdir(parents=True, exist_ok=True)
     with (data / ".vexa-session.lock").open("a+") as lock:
@@ -27,7 +27,8 @@ def main():
         except BlockingIOError:
             print("VEXA: this game's Proton session is already running", file=sys.stderr)
             return 75
-        result_path = Path(os.environ["VEXA_ARTIFACTS"]) / "proton-session.json"
+        result_path = (Path(os.environ["VEXA_ARTIFACTS"]) / "proton-session.json").resolve()
+        result_path.parent.mkdir(parents=True, exist_ok=True)
 
         def record(state, **fields):
             value = {"state": state, "pid": os.getpid(), "time": time.time(), **fields}
@@ -38,7 +39,46 @@ def main():
         # No shell splitting: spaces, empty arguments and metacharacters survive.
         record("starting")
         started = time.monotonic()
-        rc = subprocess.call([sys.executable, str(proton / "proton"), "run", game, *sys.argv[3:]])
+        arguments = sys.argv[3:]
+        if epic_app := os.environ.get("VEXA_EPIC_APP"):
+            from rockstar_cef import APP_ID as ROCKSTAR_APP_ID
+            if epic_app == ROCKSTAR_APP_ID:
+                from rockstar_cef import prepare
+                cef = prepare(data)
+                report = result_path.parent / "rockstar-cef-compat.json"
+                temporary = report.with_suffix(".json.tmp")
+                temporary.write_text(json.dumps(cef, indent=2) + "\n", encoding="utf-8")
+                os.replace(temporary, report)
+            if prerequisite := os.environ.get("VEXA_EPIC_PREREQUISITE"):
+                from epic_backend import prerequisite_executable
+                game = str(prerequisite_executable(epic_app, os.environ["VEXA_EPIC_GAMES_ROOT"], prerequisite))
+                os.chdir(Path(game).parent)
+            else:
+                from epic_backend import launch_parameters
+                params = launch_parameters(epic_app, os.environ["VEXA_EPIC_GAMES_ROOT"],
+                                           offline=os.environ.get("VEXA_EPIC_OFFLINE") == "1")
+                # Auth is acquired here, after the Android manifest/logging boundary.
+                # Metadata may select a launcher; preserve it and its exact arguments.
+                game = str(Path(params.game_directory) / params.game_executable)
+                arguments = params.game_parameters + params.user_parameters + params.egl_parameters + arguments
+                os.chdir(params.working_directory)
+                os.environ.update(params.environment)
+                if os.environ.get("VEXA_EPIC_PARENT") == "1":
+                    # Rockstar checks the launcher's parent process. This small
+                    # wrapper preserves Epic's genuine exchange-code arguments.
+                    parent = Path(params.game_directory) / "EpicGamesLauncher.exe"
+                    if epic_app != "9d2d0eb64d5c44529cece33fe2a46482" or not parent.is_file():
+                        raise RuntimeError("Epic parent helper is unavailable for this game")
+                    arguments = ["Z:" + game.replace("/", "\\"), *arguments]
+                    game = str(parent)
+            os.environ["PROTON_LOG"] = "0"
+            # Installer diagnostics never acquire Epic exchange credentials.
+            # Keep normal game launch logging disabled at the auth boundary.
+            os.environ["WINEDEBUG"] = (
+                "-all,err+all,+loaddll,+process" if prerequisite and
+                os.environ.get("VEXA_EPIC_INSTALLER_TRACE") == "1" else "-all"
+            )
+        rc = subprocess.call([sys.executable, str(proton / "proton"), "run", game, *arguments])
         record("waiting-for-wineserver", proton_exit=rc)
         # waitforexitandrun waits BEFORE launching. Explicitly waiting AFTER the
         # official launcher exits keeps forked game/helper processes in-session.

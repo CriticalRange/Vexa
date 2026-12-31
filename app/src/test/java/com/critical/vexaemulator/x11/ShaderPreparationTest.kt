@@ -3,6 +3,10 @@ package com.critical.vexaemulator.x11
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 
 class ShaderPreparationTest {
     private val complete = """
@@ -27,5 +31,26 @@ class ShaderPreparationTest {
     @Test fun `skips and errors prevent complete status even with successful exit`() {
         assertFalse(ShaderPreparation.isComplete(complete + "\nFossilize WARN: unsupported, skipping.", 0))
         assertFalse(ShaderPreparation.isComplete(complete + "\nFossilize ERROR: failed to create pipeline", 0))
+    }
+
+    @Test fun `completion identity detects same size content changes and tool changes`() {
+        val root = java.nio.file.Files.createTempDirectory("shader-key").toFile()
+        try {
+            val archive = File(root, "capture.foz").apply { writeText("AAAA") }
+            val tool = File(root, "replay.so").apply { writeText("tool1") }
+            val cache = File(root, "driver.bin").apply { writeBytes(ByteArray(32)) }
+            val key = ShaderPreparation.completionKey(listOf(archive), listOf(tool), cache)
+            val timestamp = archive.lastModified()
+            assertEquals(key, ShaderPreparation.completionKey(listOf(archive), listOf(tool), cache))
+            archive.writeText("BBBB"); archive.setLastModified(timestamp)
+            assertNotEquals(key, ShaderPreparation.completionKey(listOf(archive), listOf(tool), cache))
+            archive.writeText("AAAA"); tool.writeText("tool2")
+            assertNotEquals(key, ShaderPreparation.completionKey(listOf(archive), listOf(tool), cache))
+            cache.writeBytes(ByteArray(16))
+            assertNull(ShaderPreparation.completionKey(listOf(archive), listOf(tool), cache))
+            cache.writeBytes(ByteArray(32))
+            assertNull(ShaderPreparation.completionKey(emptyList(), listOf(tool), cache))
+            assertNull(ShaderPreparation.completionKey(listOf(File(root, "missing.foz")), listOf(tool), cache))
+        } finally { root.deleteRecursively() }
     }
 }

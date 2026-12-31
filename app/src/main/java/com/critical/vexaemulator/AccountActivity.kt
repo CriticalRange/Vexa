@@ -53,6 +53,11 @@ private fun AccountScreen(onBack: () -> Unit) {
         SubscreenHeader(title = "Account", onBack = onBack)
         Spacer(Modifier.height(18.dp))
         SteamCard(modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(18.dp))
+        val context = androidx.compose.ui.platform.LocalContext.current
+        com.critical.vexaemulator.ui.SecondaryButton("Epic Games", {
+            context.startActivity(android.content.Intent(context, EpicActivity::class.java))
+        }, Modifier.fillMaxWidth())
         Spacer(Modifier.height(24.dp))
     }
 }

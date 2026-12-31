@@ -161,7 +161,7 @@ object SteamDepotDownloader {
     ): List<SteamDepot> {
         // Some games list multiple Windows builds, only one of which belongs to
         // the account's package. Do not request keys for unrelated builds.
-        if (build == SteamBuild.Windows && candidates.any { it.osSpecific && it.depotId in allowedDepots }) {
+        if (candidates.any { it.osSpecific && it.depotId in allowedDepots }) {
             return candidates.filter { it.depotId in allowedDepots }
         }
         // Some packages omit the platform depot despite granting its key.
@@ -210,7 +210,7 @@ object SteamDepotDownloader {
         if (depots.isEmpty()) {
             error("No ${build.title} depot is included in this account's licenses")
         }
-        val guestId = "steam-$appId"
+        val guestId = InstalledSteamPrograms.variantId(appId, build)
         val relativePath = "guests/$guestId"
         val root = File(context.filesDir, relativePath)
         root.mkdirs()

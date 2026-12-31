@@ -1,0 +1,434 @@
+diff --git a/ThunkLibs/libvulkan/Host.cpp b/ThunkLibs/libvulkan/Host.cpp
+--- a/ThunkLibs/libvulkan/Host.cpp
++++ b/ThunkLibs/libvulkan/Host.cpp
+@@ -972,11 +972,8 @@
+   }();
+   std::vector<uint32_t> specFixed;
+   VkShaderModuleCreateInfo specCopy {};
+-  if (!vexaNoSpecFix && effective && effective->pCode && effective->codeSize >= 20 && (effective->codeSize % 4) == 0 &&
+-      VexaNeedsSpecCompositeFix(static_cast<const uint32_t*>(effective->pCode), effective->codeSize / 4)) {
+-    const uint32_t* words = static_cast<const uint32_t*>(effective->pCode);
+-    specFixed.assign(words, words + effective->codeSize / 4);
+-    if (const uint32_t patched = VexaFixSpecConstantComposites(specFixed)) {
++  if (!vexaNoSpecFix && effective && effective->pCode && effective->codeSize >= 20 && (effective->codeSize % 4) == 0) {
++    if (const uint32_t patched = VexaFixSpecConstantComposites(effective->pCode, effective->codeSize / 4, specFixed)) {
+       static std::atomic<uint32_t> logged {0};
+       if (logged.fetch_add(1) < 32) {
+         fprintf(stderr, "[VEXA][VK-SPIRV] spec-composite fix: %u\n", patched);
+@@ -1301,49 +1298,7 @@
+ }
+ 
+ #if defined(BUILD_ANDROID)
+-// VEXA_FIXES: Mali reports prefersDedicatedAllocation for most images, so
+-// engines/VMA create one VkDeviceMemory (one kbase allocation) per texture.
+-// Clear only the preference; requiresDedicatedAllocation stays authoritative.
+-// Opt-out: VEXA_VK_KEEP_DEDICATED_PREF=1.
+-static bool VexaVkKeepDedicatedPref() {
+-  static const bool keep = [] {
+-    const char* e = std::getenv("VEXA_VK_KEEP_DEDICATED_PREF");
+-    return (e && std::strcmp(e, "1") == 0) ||
+-           access("/data/data/com.critical.vexaemulator/files/vexa_vk_keep_ded_pref.flag", F_OK) == 0;
+-  }();
+-  return keep;
+-}
+-
+-// Diagnostic counters for the dedicated-preference clear, enabled with the
+-// same flag as the allocation counter.
+-static std::atomic<uint32_t> vexaDedCalls {0}, vexaDedChained {0}, vexaDedPrefers {0}, vexaDedRequires {0},
+-  vexaDedCleared {0};
+-
+-static void VexaClearDedicatedPreference(VkMemoryRequirements2* req) {
+-  static const bool count = VexaVkProfileEnabled() ||
+-    access("/data/data/com.critical.vexaemulator/files/vexa_vk_alloc_count.flag", F_OK) == 0;
+-  const uint32_t calls = vexaDedCalls.fetch_add(1) + 1;
+-  if (req) {
+-    const bool keep = VexaVkKeepDedicatedPref();
+-    for (auto* s = static_cast<VkBaseOutStructure*>(req->pNext); s; s = s->pNext) {
+-      if (s->sType != VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS) {
+-        continue;
+-      }
+-      auto* ded = reinterpret_cast<VkMemoryDedicatedRequirements*>(s);
+-      vexaDedChained.fetch_add(1);
+-      if (ded->prefersDedicatedAllocation) vexaDedPrefers.fetch_add(1);
+-      if (ded->requiresDedicatedAllocation) vexaDedRequires.fetch_add(1);
+-      if (!keep && !ded->requiresDedicatedAllocation && ded->prefersDedicatedAllocation) {
+-        ded->prefersDedicatedAllocation = VK_FALSE;
+-        vexaDedCleared.fetch_add(1);
+-      }
+-    }
+-  }
+-  if (count && (calls < 4 || calls % 32 == 0)) {
+-    fprintf(stderr, "[VEXA][VK-DED] calls=%u chained=%u prefers=%u requires=%u cleared=%u\n", calls,
+-            vexaDedChained.load(), vexaDedPrefers.load(), vexaDedRequires.load(), vexaDedCleared.load());
+-  }
+-}
++#include "vulkan_dedicated_preferences.inc"
+ 
+ static void FEXFN_IMPL(vkGetImageMemoryRequirements2)(VkDevice a_0, const VkImageMemoryRequirementsInfo2* a_1,
+                                                      VkMemoryRequirements2* a_2) {
+diff --git a/ThunkLibs/libvulkan/vulkan_inline_shaders.inc b/ThunkLibs/libvulkan/vulkan_inline_shaders.inc
+--- a/ThunkLibs/libvulkan/vulkan_inline_shaders.inc
++++ b/ThunkLibs/libvulkan/vulkan_inline_shaders.inc
+@@ -10,16 +10,17 @@
+ }
+ static VkResult VexaMaterializeStage(VkDevice device, VkPipelineShaderStageCreateInfo& stage, std::vector<VkShaderModule>& modules) {
+   if (!VexaStageIsInline(stage)) return VK_SUCCESS;
+-  const VkBaseInStructure* previous = nullptr;
+   auto* node = static_cast<const VkBaseInStructure*>(stage.pNext);
+-  while (node && node->sType != VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) { previous = node; node = node->pNext; }
++  while (node && node->sType != VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) node = node->pNext;
+   VkShaderModule module = VK_NULL_HANDLE;
+   const auto result = FEXFN_IMPL(vkCreateShaderModule)(device, reinterpret_cast<const VkShaderModuleCreateInfo*>(node), nullptr, &module);
+   if (result != VK_SUCCESS) return result;
+   modules.push_back(module);
+   stage.module = module;
+-  if (previous) const_cast<VkBaseInStructure*>(previous)->pNext = node->pNext;
+-  else stage.pNext = node->pNext;
++  // A non-null module defines the shader code (VkPipelineShaderStageCreateInfo).
++  // Keep the read-only chain intact: unlinking a middle node would mutate the
++  // caller's structures even though the stage itself is a local copy.
++  // https://docs.vulkan.org/refpages/latest/refpages/source/VkPipelineShaderStageCreateInfo.html
+   return VK_SUCCESS;
+ }
+ static void VexaDestroyStageModules(VkDevice device, const std::vector<VkShaderModule>& modules) {
+diff --git a/ThunkLibs/libvulkan/vulkan_pass_profile.inc b/ThunkLibs/libvulkan/vulkan_pass_profile.inc
+--- a/ThunkLibs/libvulkan/vulkan_pass_profile.inc
++++ b/ThunkLibs/libvulkan/vulkan_pass_profile.inc
+@@ -210,87 +210,4 @@
+   }
+   LDR_PTR(vkCmdExecuteCommands)(buffer, count, secondary);
+ }
+-static VkResult FEXFN_IMPL(vkCreateShaderModule)(VkDevice, const VkShaderModuleCreateInfo*, const VkAllocationCallbacks*, VkShaderModule*);
+-// Drivers without maintenance5 (Mali) dereference a null stage module. DXVK
+-// passes module=VK_NULL_HANDLE plus a chained VkShaderModuleCreateInfo, so
+-// materialize a real module for such stages.
+-static bool VexaStageIsInline(const VkPipelineShaderStageCreateInfo& stage) {
+-  if (stage.module != VK_NULL_HANDLE) return false;
+-  for (auto* p = static_cast<const VkBaseInStructure*>(stage.pNext); p; p = p->pNext)
+-    if (p->sType == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) return true;
+-  return false;
+-}
+-static VkResult VexaMaterializeStage(VkDevice device, VkPipelineShaderStageCreateInfo& stage, std::vector<VkShaderModule>& modules) {
+-  const VkBaseInStructure* previous = nullptr;
+-  auto* node = static_cast<const VkBaseInStructure*>(stage.pNext);
+-  while (node && node->sType != VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) { previous = node; node = node->pNext; }
+-  VkShaderModule module = VK_NULL_HANDLE;
+-  const auto result = FEXFN_IMPL(vkCreateShaderModule)(device, reinterpret_cast<const VkShaderModuleCreateInfo*>(node), nullptr, &module);
+-  if (result != VK_SUCCESS) return result;
+-  modules.push_back(module);
+-  stage.module = module;
+-  if (previous) const_cast<VkBaseInStructure*>(previous)->pNext = node->pNext;
+-  else stage.pNext = node->pNext;
+-  return VK_SUCCESS;
+-}
+-static void VexaDestroyStageModules(VkDevice device, const std::vector<VkShaderModule>& modules) {
+-  if (modules.empty()) return;
+-  const auto destroy = reinterpret_cast<PFN_vkDestroyShaderModule>(LDR_PTR(vkGetDeviceProcAddr)(device, "vkDestroyShaderModule"));
+-  for (const auto module : modules) destroy(device, module, nullptr);
+-}
+-static VkResult FEXFN_IMPL(vkCreateComputePipelines)(VkDevice device, VkPipelineCache cache, uint32_t count,
+-                                                    const VkComputePipelineCreateInfo* info, const VkAllocationCallbacks* alloc, VkPipeline* out) {
+-  std::vector<VkComputePipelineCreateInfo> patched;
+-  std::vector<VkShaderModule> modules;
+-  for (uint32_t i = 0; i < count; ++i) {
+-    if (!VexaStageIsInline(info[i].stage)) continue;
+-    if (patched.empty()) patched.assign(info, info + count);
+-    if (const auto result = VexaMaterializeStage(device, patched[i].stage, modules); result != VK_SUCCESS) {
+-      VexaDestroyStageModules(device, modules);
+-      return result;
+-    }
+-  }
+-  const auto result = LDR_PTR(vkCreateComputePipelines)(device, cache, count, patched.empty() ? info : patched.data(), alloc, out);
+-  VexaDestroyStageModules(device, modules);
+-  return result;
+-}
+-static VkResult FEXFN_IMPL(vkCreateGraphicsPipelines)(VkDevice device, VkPipelineCache cache, uint32_t count,
+-                                                     const VkGraphicsPipelineCreateInfo* info, const VkAllocationCallbacks* alloc, VkPipeline* out) {
+-  std::vector<VkGraphicsPipelineCreateInfo> patchedInfos;
+-  std::vector<std::vector<VkPipelineShaderStageCreateInfo>> patchedStages;
+-  std::vector<VkShaderModule> inlineModules;
+-  for (uint32_t i = 0; i < count; ++i) {
+-    bool inlineStage = false;
+-    for (uint32_t j = 0; j < info[i].stageCount; ++j) inlineStage |= VexaStageIsInline(info[i].pStages[j]);
+-    if (!inlineStage) continue;
+-    if (patchedInfos.empty()) { patchedInfos.assign(info, info + count); patchedStages.resize(count); }
+-    patchedStages[i].assign(info[i].pStages, info[i].pStages + info[i].stageCount);
+-    patchedInfos[i].pStages = patchedStages[i].data();
+-    for (auto& stage : patchedStages[i]) {
+-      if (const auto result = VexaMaterializeStage(device, stage, inlineModules); result != VK_SUCCESS) {
+-        VexaDestroyStageModules(device, inlineModules);
+-        return result;
+-      }
+-    }
+-  }
+-  if (!patchedInfos.empty()) info = patchedInfos.data();
+-  if (VexaVkProfileEnabled()) {
+-    static std::atomic<uint64_t> calls {};
+-    if (++calls <= 8) for (uint32_t i = 0; i < count; ++i) {
+-      fprintf(stderr, "[VEXA][VK-PIPELINE] flags=0x%x stages=%u samples=%u\n", info[i].flags, info[i].stageCount,
+-              info[i].pMultisampleState ? static_cast<unsigned>(info[i].pMultisampleState->rasterizationSamples) : 0);
+-    }
+-  }
+-  const auto result = LDR_PTR(vkCreateGraphicsPipelines)(device, cache, count, info, alloc, out);
+-  VexaDestroyStageModules(device, inlineModules);
+-  if (result == VK_SUCCESS && VexaVkProfileEnabled()) {
+-    std::lock_guard lock {VexaShaderMutex};
+-    for (uint32_t i = 0; i < count; ++i) for (uint32_t j = 0; j < info[i].stageCount; ++j) {
+-      if (info[i].pStages[j].stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
+-        const auto shader = VexaShaderHashes.find(info[i].pStages[j].module);
+-        if (shader != VexaShaderHashes.end()) VexaFragmentHashes[out[i]] = shader->second;
+-      }
+-    }
+-  }
+-  return result;
+-}
++#include "vulkan_pipeline_create.inc"
+diff --git a/ThunkLibs/libvulkan/vulkan_spirv_fixes.inc b/ThunkLibs/libvulkan/vulkan_spirv_fixes.inc
+--- a/ThunkLibs/libvulkan/vulkan_spirv_fixes.inc
++++ b/ThunkLibs/libvulkan/vulkan_spirv_fixes.inc
+@@ -17,83 +17,63 @@
+ constexpr uint32_t kVexaOpSpecConstantComposite = 51;
+ constexpr uint32_t kVexaOpSpecConstantLast = 52;
+ 
+-// Returns the number of OpConstantComposite instructions that would be (or
+-// were) rewritten. When `patch` is non-null the opcode words are fixed in
+-// place. Returns 0 on any malformed input.
+-static uint32_t VexaSpecCompositeScan(const uint32_t* words, size_t count, uint32_t* patch) {
+-  if (!words || count < 5 || words[0] != kVexaSpirvMagic) {
+-    return 0;
++// Validate before allocating, and keep only candidate instruction offsets. The
++// common module without specialization constants or composites needs no scratch
++// allocation; fixpoint passes never walk unrelated instructions.
++static std::vector<size_t> VexaFindSpecCompositeFixes(const uint32_t* words, size_t count) {
++  if (!words || count < 5 || words[0] != kVexaSpirvMagic) return {};
++  const uint32_t bound = words[3];
++  if (bound == 0 || bound > (1u << 22)) return {};
++  size_t composites = 0;
++  bool hasSpec = false;
++  for (size_t i = 5; i < count;) {
++    const uint32_t wc = words[i] >> 16, op = words[i] & 0xffff;
++    if (wc == 0 || wc > count - i) return {};
++    if (op == kVexaOpConstantComposite && wc >= 3) ++composites;
++    if (op >= kVexaOpSpecConstantFirst && op <= kVexaOpSpecConstantLast && wc >= 3 && words[i + 2] < bound) hasSpec = true;
++    i += wc;
+   }
+-  const uint32_t bound = words[3];
+-  if (bound == 0 || bound > (1u << 22)) {
+-    return 0;
++  if (!hasSpec || !composites) return {};
++  std::vector<bool> spec(bound, false);
++  std::vector<size_t> candidates;
++  candidates.reserve(composites);
++  for (size_t i = 5; i < count;) {
++    const uint32_t wc = words[i] >> 16, op = words[i] & 0xffff;
++    if (op >= kVexaOpSpecConstantFirst && op <= kVexaOpSpecConstantLast && wc >= 3 && words[i + 2] < bound) spec[words[i + 2]] = true;
++    if (op == kVexaOpConstantComposite && wc >= 3) candidates.push_back(i);
++    i += wc;
+   }
+-  std::vector<bool> spec(bound, false);
+-  std::vector<char> converted(count, 0);
+-
+-  // First pass: collect the result ids of all spec-constant instructions.
+-  for (size_t i = 5; i < count;) {
+-    const uint32_t inst = words[i];
+-    const uint32_t wc = inst >> 16;
+-    const uint32_t op = inst & 0xffff;
+-    if (wc == 0 || i + wc > count) {
+-      return 0;
+-    }
+-    if (op >= kVexaOpSpecConstantFirst && op <= kVexaOpSpecConstantLast && wc >= 3) {
+-      const uint32_t id = words[i + 2];
+-      if (id < bound) {
+-        spec[id] = true;
++  std::vector<size_t> fixes;
++  bool progress;
++  do {
++    progress = false;
++    for (auto& candidate : candidates) {
++      if (!candidate) continue;
++      const size_t i = candidate;
++      const uint32_t wc = words[i] >> 16;
++      for (uint32_t k = 3; k < wc; ++k) {
++        const uint32_t id = words[i + k];
++        if (id < bound && spec[id]) {
++          fixes.push_back(i);
++          const uint32_t result = words[i + 2];
++          if (result < bound) spec[result] = true;
++          candidate = 0;
++          progress = true;
++          break;
++        }
+       }
+     }
+-    i += wc;
+-  }
+-
+-  // Fixpoint: an OpConstantComposite with a spec-constant constituent must be
+-  // OpSpecConstantComposite; its result id then counts as spec too.
+-  uint32_t changed = 0;
+-  bool progress = true;
+-  while (progress) {
+-    progress = false;
+-    for (size_t i = 5; i < count;) {
+-      const uint32_t inst = words[i];
+-      const uint32_t wc = inst >> 16;
+-      const uint32_t op = inst & 0xffff;
+-      if (wc == 0 || i + wc > count) {
+-        return 0;
+-      }
+-      if (op == kVexaOpConstantComposite && wc >= 3 && !converted[i]) {
+-        bool has_spec = false;
+-        for (uint32_t k = 3; k < wc; ++k) {
+-          const uint32_t id = words[i + k];
+-          if (id < bound && spec[id]) {
+-            has_spec = true;
+-            break;
+-          }
+-        }
+-        if (has_spec) {
+-          const uint32_t id = words[i + 2];
+-          converted[i] = 1;
+-          if (patch) {
+-            patch[i] = (patch[i] & 0xffff0000u) | kVexaOpSpecConstantComposite;
+-          }
+-          if (id < bound && !spec[id]) {
+-            spec[id] = true;
+-          }
+-          ++changed;
+-          progress = true;
+-        }
+-      }
+-      i += wc;
+-    }
+-  }
+-  return changed;
++  } while (progress);
++  return fixes;
+ }
+ } // namespace
+ 
+-static bool VexaNeedsSpecCompositeFix(const uint32_t* words, size_t count) {
+-  return VexaSpecCompositeScan(words, count, nullptr) != 0;
++// Analyze once, then copy only modules which actually require rewriting. Caller
++// storage and malformed modules remain untouched, including on a late bad word.
++static uint32_t VexaFixSpecConstantComposites(const uint32_t* words, size_t count, std::vector<uint32_t>& fixed) {
++  const auto fixes = VexaFindSpecCompositeFixes(words, count);
++  if (fixes.empty()) return 0;
++  fixed.assign(words, words + count);
++  for (const auto i : fixes) fixed[i] = (fixed[i] & 0xffff0000u) | kVexaOpSpecConstantComposite;
++  return static_cast<uint32_t>(fixes.size());
+ }
+-
+-static uint32_t VexaFixSpecConstantComposites(std::vector<uint32_t>& code) {
+-  return VexaSpecCompositeScan(code.data(), code.size(), code.data());
+-}
+diff --git a/ThunkLibs/libvulkan/vulkan_pipeline_create.inc b/ThunkLibs/libvulkan/vulkan_pipeline_create.inc
+new file mode 100644
+--- /dev/null
++++ b/ThunkLibs/libvulkan/vulkan_pipeline_create.inc
+@@ -0,0 +1,57 @@
++#include "vulkan_inline_shaders.inc"
++static VkResult FEXFN_IMPL(vkCreateComputePipelines)(VkDevice device, VkPipelineCache cache, uint32_t count,
++                                                    const VkComputePipelineCreateInfo* info, const VkAllocationCallbacks* alloc, VkPipeline* out) {
++  std::vector<VkComputePipelineCreateInfo> patched;
++  std::vector<VkShaderModule> modules;
++  for (uint32_t i = 0; i < count; ++i) {
++    if (!VexaStageIsInline(info[i].stage)) continue;
++    if (patched.empty()) patched.assign(info, info + count);
++    if (const auto result = VexaMaterializeStage(device, patched[i].stage, modules); result != VK_SUCCESS) {
++      VexaDestroyStageModules(device, modules);
++      return result;
++    }
++  }
++  const auto result = LDR_PTR(vkCreateComputePipelines)(device, cache, count, patched.empty() ? info : patched.data(), alloc, out);
++  VexaDestroyStageModules(device, modules);
++  return result;
++}
++static VkResult FEXFN_IMPL(vkCreateGraphicsPipelines)(VkDevice device, VkPipelineCache cache, uint32_t count,
++                                                     const VkGraphicsPipelineCreateInfo* info, const VkAllocationCallbacks* alloc, VkPipeline* out) {
++  std::vector<VkGraphicsPipelineCreateInfo> patchedInfos;
++  std::vector<std::vector<VkPipelineShaderStageCreateInfo>> patchedStages;
++  std::vector<VkShaderModule> inlineModules;
++  for (uint32_t i = 0; i < count; ++i) {
++    bool inlineStage = false;
++    for (uint32_t j = 0; j < info[i].stageCount; ++j) inlineStage |= VexaStageIsInline(info[i].pStages[j]);
++    if (!inlineStage) continue;
++    if (patchedInfos.empty()) { patchedInfos.assign(info, info + count); patchedStages.resize(count); }
++    patchedStages[i].assign(info[i].pStages, info[i].pStages + info[i].stageCount);
++    patchedInfos[i].pStages = patchedStages[i].data();
++    for (auto& stage : patchedStages[i]) {
++      if (const auto result = VexaMaterializeStage(device, stage, inlineModules); result != VK_SUCCESS) {
++        VexaDestroyStageModules(device, inlineModules);
++        return result;
++      }
++    }
++  }
++  if (!patchedInfos.empty()) info = patchedInfos.data();
++  if (VexaVkProfileEnabled()) {
++    static std::atomic<uint64_t> calls {};
++    if (++calls <= 8) for (uint32_t i = 0; i < count; ++i) {
++      fprintf(stderr, "[VEXA][VK-PIPELINE] flags=0x%x stages=%u samples=%u\n", info[i].flags, info[i].stageCount,
++              info[i].pMultisampleState ? static_cast<unsigned>(info[i].pMultisampleState->rasterizationSamples) : 0);
++    }
++  }
++  const auto result = LDR_PTR(vkCreateGraphicsPipelines)(device, cache, count, info, alloc, out);
++  VexaDestroyStageModules(device, inlineModules);
++  if (result == VK_SUCCESS && VexaVkProfileEnabled()) {
++    std::lock_guard lock {VexaShaderMutex};
++    for (uint32_t i = 0; i < count; ++i) for (uint32_t j = 0; j < info[i].stageCount; ++j) {
++      if (info[i].pStages[j].stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
++        const auto shader = VexaShaderHashes.find(info[i].pStages[j].module);
++        if (shader != VexaShaderHashes.end()) VexaFragmentHashes[out[i]] = shader->second;
++      }
++    }
++  }
++  return result;
++}
+diff --git a/ThunkLibs/libvulkan/vulkan_dedicated_preferences.inc b/ThunkLibs/libvulkan/vulkan_dedicated_preferences.inc
+new file mode 100644
+--- /dev/null
++++ b/ThunkLibs/libvulkan/vulkan_dedicated_preferences.inc
+@@ -0,0 +1,43 @@
++// VEXA_FIXES: Mali reports prefersDedicatedAllocation for most images, so
++// engines/VMA create one VkDeviceMemory (one kbase allocation) per texture.
++// Clear only the preference; requiresDedicatedAllocation stays authoritative.
++// Opt-out: VEXA_VK_KEEP_DEDICATED_PREF=1.
++static bool VexaVkKeepDedicatedPref() {
++  static const bool keep = [] {
++    const char* e = std::getenv("VEXA_VK_KEEP_DEDICATED_PREF");
++    return (e && std::strcmp(e, "1") == 0) ||
++           access("/data/data/com.critical.vexaemulator/files/vexa_vk_keep_ded_pref.flag", F_OK) == 0;
++  }();
++  return keep;
++}
++
++// Diagnostic counters for the dedicated-preference clear, enabled with the
++// same flag as the allocation counter.
++static std::atomic<uint32_t> vexaDedCalls {0}, vexaDedChained {0}, vexaDedPrefers {0}, vexaDedRequires {0},
++  vexaDedCleared {0};
++
++static void VexaClearDedicatedPreference(VkMemoryRequirements2* req) {
++  static const bool count = VexaVkProfileEnabled() ||
++    access("/data/data/com.critical.vexaemulator/files/vexa_vk_alloc_count.flag", F_OK) == 0;
++  const uint32_t calls = count ? vexaDedCalls.fetch_add(1, std::memory_order_relaxed) + 1 : 0;
++  if (req) {
++    const bool keep = VexaVkKeepDedicatedPref();
++    for (auto* s = static_cast<VkBaseOutStructure*>(req->pNext); s; s = s->pNext) {
++      if (s->sType != VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS) {
++        continue;
++      }
++      auto* ded = reinterpret_cast<VkMemoryDedicatedRequirements*>(s);
++      if (count) vexaDedChained.fetch_add(1, std::memory_order_relaxed);
++      if (count && ded->prefersDedicatedAllocation) vexaDedPrefers.fetch_add(1, std::memory_order_relaxed);
++      if (count && ded->requiresDedicatedAllocation) vexaDedRequires.fetch_add(1, std::memory_order_relaxed);
++      if (!keep && !ded->requiresDedicatedAllocation && ded->prefersDedicatedAllocation) {
++        ded->prefersDedicatedAllocation = VK_FALSE;
++        if (count) vexaDedCleared.fetch_add(1, std::memory_order_relaxed);
++      }
++    }
++  }
++  if (count && (calls < 4 || calls % 32 == 0)) {
++    fprintf(stderr, "[VEXA][VK-DED] calls=%u chained=%u prefers=%u requires=%u cleared=%u\n", calls,
++            vexaDedChained.load(std::memory_order_relaxed), vexaDedPrefers.load(std::memory_order_relaxed), vexaDedRequires.load(std::memory_order_relaxed), vexaDedCleared.load(std::memory_order_relaxed));
++  }
++}

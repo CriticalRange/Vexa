@@ -1,0 +1,17 @@
+{
+  "repository": "https://github.com/legendary-gl/legendary.git",
+  "commit": "170964e75affc0c04be467ec2b12879376738ef5",
+  "version": "0.21.1",
+  "python": "cp311",
+  "platform": "manylinux2014_x86_64",
+  "dependencies": [
+    "requests==2.34.2",
+    "urllib3==2.8.0",
+    "idna==3.20",
+    "charset-normalizer==3.5.2",
+    "certifi==2026.10.23",
+    "filelock==4.2.10",
+    "pycryptodomex==3.24.2"
+  ],
+  "sha256": "8e51de19635091e6e3b1d567bcda921ea8f04a5ba1ee488dc8a439bf12466670"
+}

@@ -2,10 +2,37 @@ package com.critical.vexaemulator.x11
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.nio.file.Files
 
 class ProtonLaunchTest {
+    @Test fun `texture caches isolate arbitrary game identities and pin ASTC without profiling`() {
+        val files = Files.createTempDirectory("vexa-texture-environment").toFile()
+        try {
+            val first = ProtonLaunch.textureEnvironment(files, "/native", "steam-90000011")
+            val other = ProtonLaunch.textureEnvironment(files, "/native", "epic-example")
+            assertTrue(java.io.File(value(first, "VEXA_BCN_CACHE_DIR")!!).isDirectory)
+            assertFalse(value(first, "VEXA_BCN_CACHE_DIR") == value(other, "VEXA_BCN_CACHE_DIR"))
+            assertEquals("1", value(first, "BCN_TRANSCODE_TO_ASTC"))
+            assertEquals("0", value(first, "BCN_TRANSCODE_TO_ETC2"))
+            assertEquals("0", value(first, "BCN_SAMPLE_GPU_COUNTERS"))
+            assertEquals("/native", value(first, "VEXA_VULKAN_LAYER_PATH"))
+            assertTrue(value(first, "VEXA_BCN_CACHE_DIR")!!.endsWith("v2"))
+            assertEquals("2048", value(first, "VEXA_BCN_DISK_MB"))
+            assertEquals("64", value(first, "VEXA_BCN_GPU_MB"))
+            assertEquals("32", value(first, "VEXA_BCN_WORK_MB"))
+        } finally { files.deleteRecursively() }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `texture cache rejects path traversal`() {
+        ProtonLaunch.textureEnvironment(java.io.File("unused"), "/native", "../other")
+    }
+
     @Test fun `detailed HUD is opt in and explicit overrides take precedence`() {
         assertEquals(emptyList<String>(), ProtonLaunch.performanceHudEnvironment(false, emptyList()))
         assertEquals(listOf("DXVK_HUD=full"), ProtonLaunch.performanceHudEnvironment(true, emptyList()))
@@ -103,6 +130,29 @@ class ProtonLaunchTest {
         assertEquals("libvexa_netif.so:libvexa_glxonce.so", value(env, "LD_PRELOAD"))
         assertEquals("-all", value(env, "WINEDEBUG"))
         assertFalse(env.any { it.startsWith("PROTON_USE_WINED3D=") || it.startsWith("FEX_SMCCHECKS=") })
+    }
+
+    @Test fun `guest network snapshot formats proc net route rows in little-endian hex`() {
+        fun ipv4(a: Int, b: Int, c: Int, d: Int) =
+            InetAddress.getByAddress(byteArrayOf(a.toByte(), b.toByte(), c.toByte(), d.toByte())) as Inet4Address
+        val defaultRoute = GuestNetworkSnapshot.formatRouteRow(
+            iface = "wlan0",
+            destination = ipv4(0, 0, 0, 0),
+            prefixLength = 0,
+            gateway = ipv4(192, 168, 1, 1),
+        )
+        assertEquals("wlan0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0", defaultRoute)
+        val localSubnet = GuestNetworkSnapshot.formatRouteRow(
+            iface = "wlan0",
+            destination = ipv4(192, 168, 1, 0),
+            prefixLength = 24,
+            gateway = ipv4(0, 0, 0, 0),
+        )
+        assertEquals("wlan0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0", localSubnet)
+        assertNull(GuestNetworkSnapshot.formatRouteRow("bad iface", ipv4(0, 0, 0, 0), 0, null))
+        assertNull(GuestNetworkSnapshot.formatRouteRow("wlan0", ipv4(0, 0, 0, 0), 0, null, type = 2))
+        val table = GuestNetworkSnapshot.formatRouteTable(listOf(defaultRoute!!, localSubnet!!, defaultRoute))
+        assertEquals(3, table.lines().filter { it.isNotEmpty() }.size)
     }
 
     private fun value(

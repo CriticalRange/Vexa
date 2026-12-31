@@ -24,6 +24,30 @@ object InstalledSteamPrograms {
     private val gate = Any()
     private const val relativeFile = "steam-library/installed.json"
 
+    fun variantId(appId: Int, build: SteamBuild) = "steam-$appId-${build.os}"
+
+    fun hasBuild(context: Context, appId: Int, build: SteamBuild): Boolean =
+        hasBuild(context.filesDir, read(context), appId, build)
+
+    internal fun hasBuild(
+        filesDir: File,
+        programs: List<InstalledSteamProgram>,
+        appId: Int,
+        build: SteamBuild,
+    ): Boolean =
+        programs.any { item ->
+            if (item.appId != appId) return@any false
+            val os = item.os.ifBlank {
+                when (com.critical.vexaemulator.runtime.GuestExecutableFormats.detect(
+                    File(filesDir, "${item.relativePath}/${item.fileName}"))) {
+                    com.critical.vexaemulator.runtime.GuestExecutableFormat.PE -> "windows"
+                    com.critical.vexaemulator.runtime.GuestExecutableFormat.ELF -> "linux"
+                    else -> ""
+                }
+            }
+            os == build.os
+        }
+
     fun read(context: Context): List<InstalledSteamProgram> = synchronized(gate) {
         val file = File(context.filesDir, relativeFile)
         if (!file.isFile) return emptyList()

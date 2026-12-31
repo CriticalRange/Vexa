@@ -688,3 +688,18 @@ val prepareShaderTools by tasks.registering(Exec::class) {
         "src/main/jniLibs/arm64-v8a/libvexashadermerge.so")
 }
 tasks.named("preBuild") { dependsOn(prepareShaderTools) }
+
+// Native texture emulation must be packaged before any game queries Vulkan BC
+// support. Track fork shader/runtime inputs as well as the pinned build recipe.
+val prepareBcnLayer by tasks.registering(Exec::class) {
+    workingDir(rootProject.projectDir)
+    commandLine("python", "scripts/build_bcn_layer.py")
+    inputs.files(rootProject.file("scripts/build_bcn_layer.py"), rootProject.file("scripts/bcn_layer.lock.json"))
+    inputs.file(rootProject.file("scripts/patches/bcn-vexa.patch"))
+    inputs.files(rootProject.fileTree("../bcn_layer") {
+        include("src/**", "scripts/**", "CMakeLists.txt", "libbcn_layer*.json.in", "LICENSE")
+    })
+    outputs.file("src/main/jniLibs/arm64-v8a/libVkLayer_VEXA_bcn.so")
+    outputs.dir("src/main/assets/compat/bcn")
+}
+tasks.named("preBuild") { dependsOn(prepareBcnLayer) }

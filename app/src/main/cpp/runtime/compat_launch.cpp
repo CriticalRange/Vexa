@@ -1,4 +1,5 @@
 #include "compat_launch.h"
+#include "session_guard.h"
 #include "executable_format.h"
 #include "init/preflight.h"
 #include "launch.h"
@@ -79,33 +80,35 @@ void SignalSession(pid_t leader, const std::string &token, int signal) {
     // Wine's daemonised wineserver can leave the process group. An inherited,
     // random per-session tag identifies those processes without killing other games.
     if (leader > 1) kill(-leader, signal);
-    if (token.empty()) return;
-    DIR *proc = opendir("/proc");
-    if (!proc) return;
-    while (auto *entry = readdir(proc)) {
-        const std::string name = entry->d_name;
-        if (!Digits(name)) continue;
-        const auto pid = static_cast<pid_t>(strtol(name.c_str(), nullptr, 10));
-        if (pid <= 1 || pid == getpid()) continue;
-        const auto dir = "/proc/" + name;
-        struct stat st{};
-        if (stat(dir.c_str(), &st) != 0 || st.st_uid != getuid()) continue;
-        std::ifstream input(dir + "/environ", std::ios::binary);
-        std::string item;
-        while (std::getline(input, item, '\0')) {
-            if (item == "VEXA_COMPAT_SESSION=" + token) { kill(pid, signal); break; }
-        }
-    }
-    closedir(proc);
+    vexa_signal_session_members(token.c_str(), signal);
 }
+
+struct SessionGuard {
+    VexaSessionGuard guard{-1, -1};
+    ~SessionGuard() { vexa_close_session_guard(&guard); }
+    SessionGuard() = default;
+    SessionGuard(const SessionGuard &) = delete;
+    SessionGuard &operator=(const SessionGuard &) = delete;
+};
 
 Result RunProton(JNIEnv *jni, const Vexa::Common::Paths &paths,
                  std::vector<std::string> env, const std::vector<std::string> &args) {
     auto proton = Value(env, "VEXA_PROTON_PATH");
     auto client = Value(env, "VEXA_STEAM_CLIENT_PATH");
     auto appId = Value(env, "SteamAppId");
-    if (!Digits(appId) || appId.find_first_not_of('0') == std::string::npos)
-        return Failure(Code::BadCompatibilityConfig, "PE launch needs a nonzero numeric SteamAppId (use a stable ID for non-Steam games)");
+    auto compatId = Value(env, "VEXA_COMPAT_ID");
+    const bool epic = !Value(env, "VEXA_EPIC_APP").empty();
+    if (epic) {
+        if (compatId.size() != 37 || compatId.compare(0, 5, "epic-") != 0 ||
+            compatId.find_first_not_of("0123456789abcdef", 5) != std::string::npos)
+            return Failure(Code::BadCompatibilityConfig, "Epic launch needs a valid store-specific compatibility identity");
+        appId = "0"; // Proton bookkeeping only; never a fabricated Steam entitlement.
+        Set(env, "SteamAppId", appId);
+    } else {
+        if (!Digits(appId) || appId.find_first_not_of('0') == std::string::npos)
+            return Failure(Code::BadCompatibilityConfig, "Steam PE launch needs a nonzero numeric SteamAppId");
+        compatId = appId;
+    }
     if (proton.empty() || proton.front() != '/' || client.empty() || client.front() != '/')
         return Failure(Code::BadCompatibilityConfig, "Set absolute VEXA_PROTON_PATH and VEXA_STEAM_CLIENT_PATH");
     auto compatRootfs = Value(env, "VEXA_PROTON_ROOTFS");
@@ -148,7 +151,7 @@ Result RunProton(JNIEnv *jni, const Vexa::Common::Paths &paths,
     if (dataRoot.front() != '/')
         return Failure(Code::BadCompatibilityConfig, "VEXA_COMPAT_DATA_ROOT must be absolute");
     std::error_code ec;
-    const auto data = dataRoot + "/" + appId;
+    const auto data = dataRoot + "/" + compatId;
     std::filesystem::create_directories(data, ec);
     if (ec) return Failure(Code::BadCompatibilityConfig, "Cannot create persistent per-game compatdata", ec.message());
     // Linux Wine hardcodes /tmp/.wine-UID and ignores TMPDIR. The scoped
@@ -258,6 +261,10 @@ Result RunProton(JNIEnv *jni, const Vexa::Common::Paths &paths,
             else ++it;
         if (present) Set(env, transfer, value);
     }
+    SessionGuard guardian;
+    const int guardError = vexa_start_session_guard(loader.c_str(), token.c_str(), &guardian.guard);
+    if (guardError)
+        return Failure(Code::CompatibilitySpawnFailed, "Cannot start compatibility session guard", strerror(guardError));
     std::vector<std::string> command{loader, "--vexa-start", python, script, proton, paths.executable};
     command.insert(command.end(), args.begin(), args.end());
     std::vector<char *> argv, envp;
@@ -283,7 +290,8 @@ Result RunProton(JNIEnv *jni, const Vexa::Common::Paths &paths,
     posix_spawnattr_destroy(&attr);
     if (error) return Failure(Code::CompatibilitySpawnFailed, "Cannot spawn Proton FEX process", strerror(error));
     VEXA_LOGI(jni, "PROTON", "Separate Proton session started", Vexa::Log::AddFields({
-        Vexa::Log::F("pid", pid), Vexa::Log::F("appId", appId), Vexa::Log::F("compatdata", data)}).c_str());
+        Vexa::Log::F("pid", pid), Vexa::Log::F("guardPid", guardian.guard.pid),
+        Vexa::Log::F("appId", appId), Vexa::Log::F("compatdata", data)}).c_str());
     int status = 0;
     pid_t waited;
     do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);

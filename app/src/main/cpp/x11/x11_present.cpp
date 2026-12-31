@@ -31,11 +31,15 @@ using Deadline = Clock::time_point;
 constexpr auto IoLimit = std::chrono::seconds(2);
 constexpr size_t MaxPacket = 65536;
 constexpr size_t MaxEvents = 256;
+bool ProfileEnabled() {
+    static const bool enabled = [] { const char *v = std::getenv("VEXA_GPU_PROFILE"); return v && std::strcmp(v, "1") == 0; }();
+    return enabled;
+}
 uint16_t Get16(const uint8_t *p) { return uint16_t(p[0]) | (uint16_t(p[1]) << 8); }
 uint32_t Get32(const uint8_t *p) { return Get16(p) | (uint32_t(Get16(p + 2)) << 16); }
-void Put16(Bytes &b, size_t at, uint16_t v) { b[at] = v; b[at + 1] = v >> 8; }
-void Put32(Bytes &b, size_t at, uint32_t v) { Put16(b, at, v); Put16(b, at + 2, v >> 16); }
-void Put64(Bytes &b, size_t at, uint64_t v) { Put32(b, at, uint32_t(v)); Put32(b, at + 4, uint32_t(v >> 32)); }
+template<class Buffer> void Put16(Buffer &b, size_t at, uint16_t v) { b[at] = v; b[at + 1] = v >> 8; }
+template<class Buffer> void Put32(Buffer &b, size_t at, uint32_t v) { Put16(b, at, v); Put16(b, at + 2, v >> 16); }
+template<class Buffer> void Put64(Buffer &b, size_t at, uint64_t v) { Put32(b, at, uint32_t(v)); Put32(b, at + 4, uint32_t(v >> 32)); }
 Bytes Request(uint8_t opcode, uint8_t minor, size_t bytes) {
     Bytes b(bytes); b[0] = opcode; b[1] = minor; Put16(b, 2, uint16_t(bytes / 4)); return b;
 }
@@ -61,7 +65,28 @@ struct PresentConnection::Impl {
     Bytes received;
     std::deque<Bytes> events;
     struct Window { uint32_t event; uint8_t depth; };
-    struct Pixmap { uint32_t window, serial = 0; bool busy = false; };
+    struct Pixmap {
+        uint32_t window, serial = 0;
+        bool busy = false;
+        Deadline submitted{};
+    };
+    struct Profile {
+        unsigned count = 0, modes[4]{};
+        double totalUs = 0, maxUs = 0;
+    } completeProfile, idleProfile;
+    void Sample(Profile &profile, const char *scope, const Pixmap &p, int mode = -1) {
+        if (!ProfileEnabled()) return;
+        const double us = std::chrono::duration<double, std::micro>(Clock::now() - p.submitted).count();
+        profile.totalUs += us; profile.maxUs = std::max(profile.maxUs, us);
+        if (mode >= 0 && mode < 4) ++profile.modes[mode];
+        if (++profile.count == 120) {
+            std::fprintf(stderr, "[VEXA][CPU-PROFILE] scope=x11-%s window=%u samples=%u meanUs=%.3f maxUs=%.3f copy=%u flip=%u skip=%u suboptimal=%u source=monotonic-request-to-notification\n",
+                scope, p.window, profile.count, profile.totalUs / profile.count, profile.maxUs,
+                profile.modes[0], profile.modes[1], profile.modes[2], profile.modes[3]);
+            std::fflush(stderr);
+            profile = {};
+        }
+    }
     std::unordered_map<uint32_t, Window> windows;
     std::unordered_map<uint32_t, Pixmap> pixmaps;
     std::deque<std::pair<uint16_t, std::string>> requests;
@@ -79,8 +104,11 @@ struct PresentConnection::Impl {
         auto p = pixmaps.find(pixmap);
         if (p == pixmaps.end() || p->second.window != window) return Fail(error, "Pixmap does not belong to this presentation window", false);
         if (p->second.busy) return Fail(error, "Pixmap is still in use by X11; wait for IdleNotify before reuse", false);
-        auto b = Request(present, 1, 72); Put32(b, 4, window); Put32(b, 8, pixmap); Put32(b, 12, serial);
+        // Fixed wire request on the stack: no request-buffer allocation/frame.
+        std::array<uint8_t, 72> b{};
+        b[0] = present; b[1] = 1; Put16(b, 2, 18); Put32(b, 4, window); Put32(b, 8, pixmap); Put32(b, 12, serial);
         p->second.serial = serial; p->second.busy = true;
+        if (ProfileEnabled()) p->second.submitted = Clock::now();
         uint16_t seq;
         return Send(b, "PresentPixmap", Clock::now() + IoLimit, seq, error);
     }
@@ -89,6 +117,7 @@ struct PresentConnection::Impl {
         fd = -1; base = mask = root = visual = 0; rootDepth = dri3 = present = 0;
         maxRequest = 0; xid = 1; sequence = 0;
         received.clear(); events.clear(); windows.clear(); pixmaps.clear(); requests.clear();
+        completeProfile = {}; idleProfile = {};
     }
     bool Poll(int descriptor, short requested, Deadline deadline, std::string &error, bool fatal = true) {
         for (;;) {
@@ -101,7 +130,7 @@ struct PresentConnection::Impl {
             return Fail(error, "X11 socket disconnected", fatal);
         }
     }
-    bool Write(const Bytes &b, Deadline deadline, std::string &error, int sendFd = -1) {
+    template<class Buffer> bool Write(const Buffer &b, Deadline deadline, std::string &error, int sendFd = -1) {
         size_t offset = 0;
         while (offset < b.size()) {
             if (!Poll(fd, POLLOUT, deadline, error)) return false;
@@ -185,10 +214,21 @@ struct PresentConnection::Impl {
             if (type == 1 || type == 2) {
                 const auto w = windows.find(Get32(packet.data() + 16));
                 if (w != windows.end() && w->second.event == Get32(packet.data() + 12)) {
-                    if (type == 1) return true; // CompleteNotify is consumed, not mistaken for buffer idle.
+                    if (type == 1) {
+                        // CompleteNotify describes the server route, never buffer reuse.
+                        if (ProfileEnabled() && packet[10] == 0) for (const auto &entry : pixmaps) {
+                            const auto &p = entry.second;
+                            if (p.window == w->first && p.serial == Get32(packet.data() + 20)) {
+                                Sample(completeProfile, "request-to-complete", p, packet[11]);
+                                break;
+                            }
+                        }
+                        return true;
+                    }
                     auto p = pixmaps.find(Get32(packet.data() + 24));
                     if (p != pixmaps.end() && p->second.window == w->first &&
                         p->second.serial == Get32(packet.data() + 20)) {
+                        Sample(idleProfile, "request-to-idle", p->second);
                         p->second.busy = false;
                         return true;
                     }
@@ -199,7 +239,7 @@ struct PresentConnection::Impl {
         events.push_back(std::move(packet));
         return true;
     }
-    bool Send(const Bytes &b, const char *name, Deadline deadline, uint16_t &seq, std::string &error, int sendFd = -1) {
+    template<class Buffer> bool Send(const Buffer &b, const char *name, Deadline deadline, uint16_t &seq, std::string &error, int sendFd = -1) {
         if (!Ready(error)) return false;
         if (b.size() % 4 || b.size() / 4 > maxRequest) return Fail(error, "X11 request exceeds server limit");
         seq = uint16_t(++sequence);

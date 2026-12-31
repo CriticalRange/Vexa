@@ -1,5 +1,7 @@
 package com.critical.vexaemulator.steam
 
+import com.critical.vexaemulator.steam.library.InstalledSteamProgram
+import com.critical.vexaemulator.steam.library.InstalledSteamPrograms
 import com.critical.vexaemulator.steam.library.SteamDepotDownloader
 import com.critical.vexaemulator.steam.library.SteamBuild
 import `in`.dragonbra.javasteam.types.KeyValue
@@ -124,6 +126,14 @@ class SteamDepotSelectionTest {
             SteamDepotDownloader.downloadDepots(candidates, setOf(9), SteamBuild.Linux).map { it.depotId })
     }
 
+    @Test fun linuxExcludesUnlicensedPlatformVariantsWhenEntitlementIsKnown() {
+        val app = node("app", node("common", KeyValue("oslist", "linux")),
+            node("depots", depot(8, "linux"), depot(9, "linux"), depot(10, "")))
+        val candidates = SteamDepotDownloader.linuxDepots(app, 100)
+        assertEquals(listOf(8, 10),
+            SteamDepotDownloader.downloadDepots(candidates, setOf(8, 10), SteamBuild.Linux).map { it.depotId })
+    }
+
     @Test fun peArchitectureUsesAllFourOffsetBytes() {
         val file = java.io.File.createTempFile("vexa-pe-offset", ".exe")
         try {
@@ -137,5 +147,37 @@ class SteamDepotSelectionTest {
             }
             assertEquals(0, SteamDepotDownloader.peBitnessRank(file))
         } finally { file.delete() }
+    }
+
+    @Test fun hasBuildDetectsExplicitAndLegacyExecutableFormatsPerVariant() {
+        val root = java.nio.file.Files.createTempDirectory("vexa-steam-variants").toFile()
+        try {
+            assertEquals("steam-100-linux", InstalledSteamPrograms.variantId(100, SteamBuild.Linux))
+            assertEquals("steam-100-windows", InstalledSteamPrograms.variantId(100, SteamBuild.Windows))
+            val legacyDir = java.io.File(root, "guests/steam-100").apply { mkdirs() }
+            java.io.File(legacyDir, "game.x86_64").writeBytes(byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
+            val programs = listOf(
+                InstalledSteamProgram(
+                    id = "steam-100",
+                    title = "Legacy Linux",
+                    appId = 100,
+                    relativePath = "guests/steam-100",
+                    fileName = "game.x86_64",
+                    os = "",
+                ),
+            )
+            assertTrue(InstalledSteamPrograms.hasBuild(root, programs, 100, SteamBuild.Linux))
+            assertFalse(InstalledSteamPrograms.hasBuild(root, programs, 100, SteamBuild.Windows))
+            val both = programs + InstalledSteamProgram(
+                id = InstalledSteamPrograms.variantId(100, SteamBuild.Windows),
+                title = "Windows Variant",
+                appId = 100,
+                relativePath = "guests/steam-100-windows",
+                fileName = "Game.exe",
+                os = "windows",
+            )
+            assertTrue(InstalledSteamPrograms.hasBuild(root, both, 100, SteamBuild.Linux))
+            assertTrue(InstalledSteamPrograms.hasBuild(root, both, 100, SteamBuild.Windows))
+        } finally { root.deleteRecursively() }
     }
 }
