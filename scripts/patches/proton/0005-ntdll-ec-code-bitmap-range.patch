@@ -1,0 +1,34 @@
+ntdll: keep RtlIsEcCode inside the ARM64EC code bitmap
+
+From branch arm64ec-ec-bitmap-range of GameNative/proton-wine (fdd46a0e64c0571b95ab30408675ae6eca55a27e),
+author: Utkarsh Dalal. Not merged at the tag we build.
+
+RtlIsEcCode indexed the bitmap without a range check. An exception unwind through frames without unwind data can
+pass any value; the read then faulted inside the dispatcher, which raised the next exception at the same place until
+the stack ran out.
+
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -1448,8 +1448,21 @@
+  */
+ BOOLEAN WINAPI RtlIsEcCode( ULONG_PTR ptr )
+ {
++    static SIZE_T map_size;
+     const UINT64 *map = (const UINT64 *)NtCurrentTeb()->Peb->EcCodeBitMap;
+     ULONG_PTR page = ptr / page_size;
++
++    /* the bitmap only covers the host address space; an unwind through garbage
++     * frames can ask about any pointer, and reading past the map faults again */
++    if (!map_size)
++    {
++        MEMORY_REGION_INFORMATION info;
++
++        if (NtQueryVirtualMemory( GetCurrentProcess(), map, MemoryRegionInformation,
++                                  &info, sizeof(info), NULL )) return FALSE;
++        map_size = info.RegionSize;
++    }
++    if (page / 64 >= map_size / sizeof(*map)) return FALSE;
+     return (map[page / 64] >> (page & 63)) & 1;
+ }
+ 

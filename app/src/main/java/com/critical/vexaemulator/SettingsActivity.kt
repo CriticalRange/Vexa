@@ -172,8 +172,8 @@ private fun SettingsScreen(
                 )
                 Hairline()
                 SwitchRow(
-                    label = "Detailed performance overlay",
-                    description = "FPS, frame times and rendering statistics in DXVK games · applies on next launch",
+                    label = "Performance overlay",
+                    description = "FPS, CPU and GPU load in DXVK games · applies on next launch",
                     checked = VexaPrefs.detailedDxvkHud,
                     icon = VexaGlyph.Activity,
                     iconTint = SettingsIcon,

@@ -1,0 +1,115 @@
+{
+ "version": "1797911173",
+ "packages": [
+  {
+   "file": "bins_androidarm64_linuxarm64.zip.80345e7d8841a507d5dd6227095e5ae31c2fe1f3",
+   "size": 22277946,
+   "sha256": "29a0546f127b3b725b6209bd42e749f1c926b5d4887150e3a8cda047b533443d"
+  },
+  {
+   "file": "bins_hardware_all.zip.fe7aef389313240cddb3ce645b5729f930b50ad1",
+   "size": 386511,
+   "sha256": "9f1dd96e755c0f3ad9f78fd1d62903d6204d7f8352ed3086370bede0c191ecb9"
+  },
+  {
+   "file": "bins_linuxarm64_linuxarm64.zip.f6846a7ecec89cbb7a9902beac0da7e1a0a5918c",
+   "size": 123200357,
+   "sha256": "6d1072a20f2bb681598b620721f425a3ebcff6c38bc2a0a98f5296419ccb290d"
+  },
+  {
+   "file": "bins_misc_linuxarm64.zip.32dd8c539d904f270f23a04017d0c0f33407eca1",
+   "size": 22825837,
+   "sha256": "d718d23fc4917beff043d3a8e09de21b9e1d29144ae4a67513a9a669132baffd"
+  },
+  {
+   "file": "bins_sdk_linuxarm64.zip.4512c3cbce4a9a96844d714f2d2cef603b67085e",
+   "size": 39457807,
+   "sha256": "3b843a6d983a30169e2db2a9ad023c27a451541005cfafcc35fc2352bfa6bb80"
+  },
+  {
+   "file": "bins_sdk_linuxarm64_linuxarm64.zip.b01057bbb22a04cfb190d4942ca7b04c9efbe946",
+   "size": 17741984,
+   "sha256": "f9f8ffbdb6a24f4a21402df98923075ecb3d4d5f57d7166cae60e9b6f2e3eafb"
+  },
+  {
+   "file": "codecs_linuxarm64_linuxarm64.zip.53f9d355fbc58c16644f3c61ab1aeeb979059230",
+   "size": 11186876,
+   "sha256": "30fa6e5ad583de624772a415f063ff9328c330864a83420bafd20dba8652756a"
+  },
+  {
+   "file": "public_all.zip.58615cf79e79660c24bd52b9a4ea7bad06df11a6",
+   "size": 40125618,
+   "sha256": "8cd056dfe1a48bff9fa0e5c73d05ac033a80b4ede74adc86d68fd92fdc273e2e"
+  },
+  {
+   "file": "resource_linuxarm64_linuxarm64.zip.6e5691ac5a1a55a554250468a98c3f8e454fea4a",
+   "size": 2371,
+   "sha256": "f78280db38d95a74096a00f7d2bc3061286db135e9e61bbf963eb65de39d66fc"
+  },
+  {
+   "file": "resources_all.zip.d6e6d644ba4775d6bc332e8ef44350f712b6b5ff",
+   "size": 5052813,
+   "sha256": "9fe0c18fcc82eec390fc34c3844663811382dfc8a80320365814241f21d9dd19"
+  },
+  {
+   "file": "resources_hidpi_all.zip.a110d78e994c028dc1c412951e87a0c4e9c819f7",
+   "size": 98371,
+   "sha256": "5bdb97ec734f035c1d06a59b62980028b1b05b920c544ae3673b1a515d3d507e"
+  },
+  {
+   "file": "resources_misc_all.zip.99ed79ed868d732d8e9e9a45444b8f003191e3dd",
+   "size": 4317962,
+   "sha256": "187e562403c7544af7162e08baf7677d030ad6f60947c2cdc7dcbcbf0a7a7fe6"
+  },
+  {
+   "file": "runtime_steamrtarm64_linuxarm64.zip.17ebf67ac6a554f519233078b5878c19a9fb4104",
+   "size": 87434210,
+   "sha256": "b35c98214ca3a209efc6b9e91fbacfb96abb76b75183e17fe0dd8f45e3bebbf2"
+  },
+  {
+   "file": "sdl3_linuxarm64_linuxarm64.zip.bb671f29de6dcf00086979f78dbfd1cca210ace0",
+   "size": 9331190,
+   "sha256": "cdd2ae7f163b0183eb0f7b8ba9de81a395a646d683a698abec4bdb4b23035092"
+  },
+  {
+   "file": "steam_linuxarm64.zip.e67c224a2973e291558f48a6d193302de2bb061f",
+   "size": 26704,
+   "sha256": "28dbf78807b1219bea62977e8e0b12002b77363c66b019148b7d9561315fa21d"
+  },
+  {
+   "file": "steamui_websrc_all.zip.ef2d9d2258c018527c8541cf5729f0d65cc64e86",
+   "size": 43484619,
+   "sha256": "cb98bec367eb9f2974262d95b8213a6645773618ae4cf44d655f20cc6c678411"
+  },
+  {
+   "file": "steamui_websrc_movies_all.zip.40e78cdda48e9a8a74baf614e0cdc7a6b96d26d1",
+   "size": 10900690,
+   "sha256": "885a32533327f0fd5ea98e6c6f13552e965cab4852dad7ce9ccf3d929d726b5b"
+  },
+  {
+   "file": "steamui_websrc_sounds_all.zip.51256627daaf49eded6ff51c04f605ffb9cb408b",
+   "size": 4675849,
+   "sha256": "21dbadf007160d8aa80d48e30be1811addcda039909db87a20a5787e5e44a23f"
+  },
+  {
+   "file": "strings_all.zip.01b7e41cc54efb5a5b8f3166e52d4eeb282d042e",
+   "size": 3991708,
+   "sha256": "d80a34e48bf95c2b03cc5d5ab70977002013c044a0081e27fed5b8c26fb363a5"
+  },
+  {
+   "file": "strings_en_all.zip.feda688b91f12c45b6e576c6ca63705793617543",
+   "size": 114068,
+   "sha256": "920283d1b37cd256b9f9bb48a81dea72da0cf7cca86cfefcb2313d9433713146"
+  },
+  {
+   "file": "tenfoot_images_all.zip.86419c7a56c12dd107b5e0d46f50c8a9b121f3cc",
+   "size": 6582204,
+   "sha256": "990676bc29d01736477c6b571b5048258a6156284ef242503112fc68567cbf01"
+  },
+  {
+   "file": "webkit_linuxarm64_linuxarm64.zip.95ca5134dd20d61f1d9b8a1c61de37a56d3e1fb0",
+   "size": 111395600,
+   "sha256": "8c98090c8a42e1229af9094a50e81ac016c507de1f672fe389094eacdf7ac846"
+  }
+ ]
+}

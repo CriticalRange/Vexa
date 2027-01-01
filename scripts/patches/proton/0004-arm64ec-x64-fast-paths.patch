@@ -1,0 +1,494 @@
+ntdll, kernelbase, kernel32: x64 fast paths for hot ARM64EC functions.
+
+Each call from x64 code into an ARM64EC function leaves the emulator and comes back: both directions store the
+emulated registers, and the FPU mode may change. For critical sections, SRW locks, the last error, TLS and thread
+ids this takes several times longer than the function. Give their export thunks x64 code that handles the
+uncontended case and jumps to the ARM64EC function for everything else.
+ARM64EC callers must not run that code: arm64x_check_call() recognizes the first instruction, which holds the
+distance to the ARM64EC function, the same way it recognizes a fast-forward sequence. A program that hooks the
+export overwrites this instruction, and the hook is then called from both sides.
+
+Depends on 0003 (layout of struct futex_queue).
+
+diff --git a/dlls/kernel32/Makefile.in b/dlls/kernel32/Makefile.in
+index 66cd991..a703f40 100644
+--- a/dlls/kernel32/Makefile.in
++++ b/dlls/kernel32/Makefile.in
+@@ -13,6 +13,7 @@ SOURCES = \
+ 	computername.c \
+ 	console.c \
+ 	debugger.c \
++	fastpath_x86_64.c \
+ 	file.c \
+ 	heap.c \
+ 	kernel_main.c \
+diff --git a/dlls/kernel32/fastpath_x86_64.c b/dlls/kernel32/fastpath_x86_64.c
+new file mode 100644
+index 0000000..0d306a2
+--- /dev/null
++++ b/dlls/kernel32/fastpath_x86_64.c
+@@ -0,0 +1,56 @@
++/*
++ * x64 fast paths for kernel32 functions
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep arm64ec_x64
++#endif
++
++#ifdef __x86_64__
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winternl.h"
++#include "wine/arm64ec_fastpath.h"
++
++C_ASSERT( offsetof( TEB, ClientId.UniqueProcess ) == 0x40 );
++C_ASSERT( offsetof( TEB, ClientId.UniqueThread ) == 0x48 );
++
++ARM64EC_FASTPATH( KERNEL32_GetCurrentProcessId,
++                  "movl %gs:0x40,%eax\n\t"
++                  "ret" )
++
++ARM64EC_FASTPATH( KERNEL32_GetCurrentThreadId,
++                  "movl %gs:0x48,%eax\n\t"
++                  "ret" )
++
++ARM64EC_FASTPATH( GetTickCount,
++                  "movl 0x7ffe0320,%eax\n\t"  /* user_shared_data->TickCount.LowPart */
++                  "ret" )
++
++ARM64EC_FASTPATH( GetTickCount64,
++                  "movl $0x7ffe0320,%ecx\n\t"  /* user_shared_data->TickCount */
++                  "1: movl 4(%rcx),%edx\n\t"  /* High1Time */
++                  "movl (%rcx),%eax\n\t"  /* LowPart */
++                  "cmpl 8(%rcx),%edx\n\t"  /* High2Time */
++                  "jne 1b\n\t"
++                  "shlq $32,%rdx\n\t"
++                  "orq %rdx,%rax\n\t"
++                  "ret" )
++
++#endif  /* __x86_64__ */
+diff --git a/dlls/kernelbase/Makefile.in b/dlls/kernelbase/Makefile.in
+index 2e33b6b..968fda7 100644
+--- a/dlls/kernelbase/Makefile.in
++++ b/dlls/kernelbase/Makefile.in
+@@ -10,6 +10,7 @@ x86_64_EXTRADLLFLAGS = -Wl,--image-base,0x174000000
+ SOURCES = \
+ 	console.c \
+ 	debug.c \
++	fastpath_x86_64.c \
+ 	file.c \
+ 	kernelbase.rc \
+ 	loader.c \
+diff --git a/dlls/kernelbase/fastpath_x86_64.c b/dlls/kernelbase/fastpath_x86_64.c
+new file mode 100644
+index 0000000..ee0608f
+--- /dev/null
++++ b/dlls/kernelbase/fastpath_x86_64.c
+@@ -0,0 +1,78 @@
++/*
++ * x64 fast paths for kernelbase functions
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep arm64ec_x64
++#endif
++
++#ifdef __x86_64__
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winternl.h"
++#include "wine/arm64ec_fastpath.h"
++
++C_ASSERT( offsetof( TEB, ClientId.UniqueProcess ) == 0x40 );
++C_ASSERT( offsetof( TEB, ClientId.UniqueThread ) == 0x48 );
++C_ASSERT( offsetof( TEB, LastErrorValue ) == 0x68 );
++C_ASSERT( offsetof( TEB, TlsSlots ) == 0x1480 );
++
++ARM64EC_FASTPATH( kernelbase_GetCurrentProcessId,
++                  "movl %gs:0x40,%eax\n\t"
++                  "ret" )
++
++ARM64EC_FASTPATH( kernelbase_GetCurrentThreadId,
++                  "movl %gs:0x48,%eax\n\t"
++                  "ret" )
++
++ARM64EC_FASTPATH( kernelbase_GetLastError,
++                  "movl %gs:0x68,%eax\n\t"
++                  "ret" )
++
++ARM64EC_FASTPATH( GetTickCount,
++                  "movl 0x7ffe0320,%eax\n\t"  /* user_shared_data->TickCount.LowPart */
++                  "ret" )
++
++ARM64EC_FASTPATH( GetTickCount64,
++                  "movl $0x7ffe0320,%ecx\n\t"  /* user_shared_data->TickCount */
++                  "1: movl 4(%rcx),%edx\n\t"  /* High1Time */
++                  "movl (%rcx),%eax\n\t"  /* LowPart */
++                  "cmpl 8(%rcx),%edx\n\t"  /* High2Time */
++                  "jne 1b\n\t"
++                  "shlq $32,%rdx\n\t"
++                  "orq %rdx,%rax\n\t"
++                  "ret" )
++
++ARM64EC_FASTPATH( TlsGetValue,
++                  "cmpl $0x40,%ecx\n\t"  /* TLS_MINIMUM_AVAILABLE */
++                  "jae " ARM64EC_FUNC("TlsGetValue") "\n\t"
++                  "movl %ecx,%ecx\n\t"
++                  "movl $0,%gs:0x68\n\t"
++                  "movq %gs:0x1480(,%rcx,8),%rax\n\t"
++                  "ret" )
++
++ARM64EC_FASTPATH( TlsSetValue,
++                  "cmpl $0x40,%ecx\n\t"
++                  "jae " ARM64EC_FUNC("TlsSetValue") "\n\t"
++                  "movl %ecx,%ecx\n\t"
++                  "movq %rdx,%gs:0x1480(,%rcx,8)\n\t"
++                  "movl $1,%eax\n\t"
++                  "ret" )
++
++#endif  /* __x86_64__ */
+diff --git a/dlls/ntdll/Makefile.in b/dlls/ntdll/Makefile.in
+index 64de601..7d854fe 100644
+--- a/dlls/ntdll/Makefile.in
++++ b/dlls/ntdll/Makefile.in
+@@ -19,6 +19,7 @@ SOURCES = \
+ 	env.c \
+ 	error.c \
+ 	exception.c \
++	fastpath_x86_64.c \
+ 	handletable.c \
+ 	heap.c \
+ 	large_int.c \
+diff --git a/dlls/ntdll/fastpath_x86_64.c b/dlls/ntdll/fastpath_x86_64.c
+new file mode 100644
+index 0000000..f24f780
+--- /dev/null
++++ b/dlls/ntdll/fastpath_x86_64.c
+@@ -0,0 +1,194 @@
++/*
++ * x64 fast paths for ntdll synchronization functions
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep arm64ec_x64
++#endif
++
++#ifdef __x86_64__
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winternl.h"
++#include "wine/arm64ec_fastpath.h"
++
++C_ASSERT( offsetof( RTL_CRITICAL_SECTION, LockCount ) == 0x08 );
++C_ASSERT( offsetof( RTL_CRITICAL_SECTION, RecursionCount ) == 0x0c );
++C_ASSERT( offsetof( RTL_CRITICAL_SECTION, OwningThread ) == 0x10 );
++C_ASSERT( offsetof( TEB, ClientId.UniqueThread ) == 0x48 );
++C_ASSERT( offsetof( TEB, LastErrorValue ) == 0x68 );
++
++ARM64EC_FASTPATH( RtlEnterCriticalSection,
++                  "movl $-1,%eax\n\t"
++                  "xorl %edx,%edx\n\t"
++                  "lock cmpxchgl %edx,8(%rcx)\n\t"  /* LockCount */
++                  "jne 1f\n\t"
++                  "movl %gs:0x48,%eax\n\t"
++                  "movl $1,12(%rcx)\n\t"  /* RecursionCount */
++                  "movq %rax,16(%rcx)\n\t"  /* OwningThread */
++                  "xorl %eax,%eax\n\t"
++                  "ret\n"
++                  "1: movl %gs:0x48,%edx\n\t"
++                  "cmpq %rdx,16(%rcx)\n\t"
++                  "jne " ARM64EC_FUNC("RtlEnterCriticalSection") "\n\t"
++                  "lock incl 8(%rcx)\n\t"
++                  "incl 12(%rcx)\n\t"
++                  "xorl %eax,%eax\n\t"
++                  "ret" )
++
++ARM64EC_FASTPATH( RtlTryEnterCriticalSection,
++                  "movl $-1,%eax\n\t"
++                  "xorl %edx,%edx\n\t"
++                  "lock cmpxchgl %edx,8(%rcx)\n\t"
++                  "jne 1f\n\t"
++                  "movl %gs:0x48,%eax\n\t"
++                  "movl $1,12(%rcx)\n\t"
++                  "movq %rax,16(%rcx)\n\t"
++                  "movl $1,%eax\n\t"
++                  "ret\n"
++                  "1: movl %gs:0x48,%edx\n\t"
++                  "xorl %eax,%eax\n\t"
++                  "cmpq %rdx,16(%rcx)\n\t"
++                  "jne 2f\n\t"
++                  "lock incl 8(%rcx)\n\t"
++                  "incl 12(%rcx)\n\t"
++                  "movl $1,%eax\n\t"
++                  "2: ret" )
++
++ARM64EC_FASTPATH( RtlLeaveCriticalSection,
++                  "movl 12(%rcx),%eax\n\t"
++                  "subl $1,%eax\n\t"
++                  "jne 1f\n\t"
++                  "movl %eax,12(%rcx)\n\t"
++                  "movq $0,16(%rcx)\n\t"
++                  "lock decl 8(%rcx)\n\t"
++                  "jge " ARM64EC_FUNC("RtlpUnWaitCriticalSection") "\n\t"  /* someone is waiting */
++                  "ret\n"
++                  "1: jl " ARM64EC_FUNC("RtlLeaveCriticalSection") "\n\t"  /* not acquired */
++                  "movl %eax,12(%rcx)\n\t"
++                  "lock decl 8(%rcx)\n\t"
++                  "xorl %eax,%eax\n\t"
++                  "ret" )
++
++/* struct srw_lock: low word is exclusive_waiters, high word is owners */
++
++ARM64EC_FASTPATH( RtlAcquireSRWLockExclusive,
++                  "xorl %eax,%eax\n\t"
++                  "movl $0x10001,%edx\n\t"
++                  "lock cmpxchgl %edx,(%rcx)\n\t"
++                  "jne " ARM64EC_FUNC("RtlAcquireSRWLockExclusive") "\n\t"
++                  "ret" )
++
++ARM64EC_FASTPATH( RtlTryAcquireSRWLockExclusive,
++                  "xorl %eax,%eax\n\t"
++                  "movl $0x10001,%edx\n\t"
++                  "lock cmpxchgl %edx,(%rcx)\n\t"
++                  "jne " ARM64EC_FUNC("RtlTryAcquireSRWLockExclusive") "\n\t"
++                  "movl $1,%eax\n\t"
++                  "ret" )
++
++ARM64EC_FASTPATH( RtlReleaseSRWLockExclusive,
++                  "movl $0x10001,%eax\n\t"
++                  "xorl %edx,%edx\n\t"
++                  "lock cmpxchgl %edx,(%rcx)\n\t"
++                  "jne " ARM64EC_FUNC("RtlReleaseSRWLockExclusive") "\n\t"
++                  "movq %rcx,%rax\n\t"
++                  "shrq $4,%rax\n\t"  /* same as get_futex_queue() */
++                  "movzbl %al,%eax\n\t"
++                  "leaq (%rax,%rax,2),%rax\n\t"
++                  "leaq futex_queues(%rip),%rdx\n\t"
++                  "cmpl $0,20(%rdx,%rax,8)\n\t"  /* queue->waiters */
++                  "jne " ARM64EC_FUNC("RtlWakeAddressAll") "\n\t"
++                  "ret" )
++
++ARM64EC_FASTPATH( RtlAcquireSRWLockShared,
++                  "movl (%rcx),%eax\n\t"
++                  "testw %ax,%ax\n\t"
++                  "jne " ARM64EC_FUNC("RtlAcquireSRWLockShared") "\n\t"
++                  "leal 0x10000(%rax),%edx\n\t"
++                  "lock cmpxchgl %edx,(%rcx)\n\t"
++                  "jne " ARM64EC_FUNC("RtlAcquireSRWLockShared") "\n\t"
++                  "ret" )
++
++ARM64EC_FASTPATH( RtlTryAcquireSRWLockShared,
++                  "movl (%rcx),%eax\n\t"
++                  "testw %ax,%ax\n\t"
++                  "jne " ARM64EC_FUNC("RtlTryAcquireSRWLockShared") "\n\t"
++                  "leal 0x10000(%rax),%edx\n\t"
++                  "lock cmpxchgl %edx,(%rcx)\n\t"
++                  "jne " ARM64EC_FUNC("RtlTryAcquireSRWLockShared") "\n\t"
++                  "movl $1,%eax\n\t"
++                  "ret" )
++
++ARM64EC_FASTPATH( RtlReleaseSRWLockShared,
++                  "movl (%rcx),%eax\n\t"
++                  "testb $1,%al\n\t"
++                  "jne " ARM64EC_FUNC("RtlReleaseSRWLockShared") "\n\t"
++                  "cmpl $0x10000,%eax\n\t"
++                  "jb " ARM64EC_FUNC("RtlReleaseSRWLockShared") "\n\t"
++                  "leal -0x10000(%rax),%edx\n\t"
++                  "lock cmpxchgl %edx,(%rcx)\n\t"
++                  "jne " ARM64EC_FUNC("RtlReleaseSRWLockShared") "\n\t"
++                  "cmpl $0x10000,%edx\n\t"
++                  "jae 1f\n\t"  /* other owners left */
++                  "addq $2,%rcx\n\t"  /* &owners */
++                  "movq %rcx,%rax\n\t"
++                  "shrq $4,%rax\n\t"  /* same as get_futex_queue() */
++                  "movzbl %al,%eax\n\t"
++                  "leaq (%rax,%rax,2),%rax\n\t"
++                  "leaq futex_queues(%rip),%rdx\n\t"
++                  "cmpl $0,20(%rdx,%rax,8)\n\t"  /* queue->waiters */
++                  "jne " ARM64EC_FUNC("RtlWakeAddressSingle") "\n\t"
++                  "1: ret" )
++
++ARM64EC_FASTPATH( RtlWakeAddressSingle,
++                  "testq %rcx,%rcx\n\t"
++                  "je 1f\n\t"
++                  "lock orl $0,(%rsp)\n\t"  /* order the caller's store before the load */
++                  "movq %rcx,%rax\n\t"
++                  "shrq $4,%rax\n\t"  /* same as get_futex_queue() */
++                  "movzbl %al,%eax\n\t"
++                  "leaq (%rax,%rax,2),%rax\n\t"
++                  "leaq futex_queues(%rip),%rdx\n\t"
++                  "cmpl $0,20(%rdx,%rax,8)\n\t"  /* queue->waiters */
++                  "jne " ARM64EC_FUNC("RtlWakeAddressSingle") "\n\t"
++                  "1: ret" )
++
++ARM64EC_FASTPATH( RtlWakeAddressAll,
++                  "testq %rcx,%rcx\n\t"
++                  "je 1f\n\t"
++                  "lock orl $0,(%rsp)\n\t"  /* order the caller's store before the load */
++                  "movq %rcx,%rax\n\t"
++                  "shrq $4,%rax\n\t"  /* same as get_futex_queue() */
++                  "movzbl %al,%eax\n\t"
++                  "leaq (%rax,%rax,2),%rax\n\t"
++                  "leaq futex_queues(%rip),%rdx\n\t"
++                  "cmpl $0,20(%rdx,%rax,8)\n\t"  /* queue->waiters */
++                  "jne " ARM64EC_FUNC("RtlWakeAddressAll") "\n\t"
++                  "1: ret" )
++
++ARM64EC_FASTPATH( RtlGetLastWin32Error,
++                  "movl %gs:0x68,%eax\n\t"
++                  "ret" )
++
++ARM64EC_FASTPATH( RtlSetLastWin32Error,
++                  "movl %ecx,%gs:0x68\n\t"
++                  "ret" )
++
++#endif  /* __x86_64__ */
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+index 74f117c..9e4a200 100644
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -2005,7 +2005,7 @@ static void __attribute__((naked)) arm64x_check_call(void)
+          ".Lsyscall:\n\t"
+          "ldr w17, .Lsyscall_seq\n\t"
+          "cmp w16, w17\n\t"
+-         "b.ne .Ljmp\n\t"
++         "b.ne .Lfastpath\n\t"
+          "ubfx x9, x16, #32, #12\n\t"       /* syscall number */
+          "ldr x16, [x11, #8]\n\t"
+          "ldr x17, .Lsyscall_seq + 8\n\t"
+@@ -2020,6 +2020,27 @@ static void __attribute__((naked)) arm64x_check_call(void)
+          "adr x11, arm64ec_syscalls\n\t"
+          "ldr x11, [x11, x9, lsl #3]\n\t"
+          "ret\n"
++         /* check for x64 fast path, see wine/arm64ec_fastpath.h */
++         ".Lfastpath:\n\t"
++         "mov w17, #0x1f0f\n\t"
++         "movk w17, #0x84, lsl #16\n\t"   /* nopl disp32(%rax,%rax) */
++         "cmp w16, w17\n\t"
++         "b.ne .Ljmp\n\t"
++         "add x9, x11, #8\n\t"            /* address after nop */
++         "add x9, x9, x16, asr #32\n\t"   /* add offset */
++         /* it could be a copy, or just a nop: only accept an address in EC code */
++         "ldr x16, [x18, #0x60]\n\t"      /* peb */
++         "ldr x16, [x16, #0x368]\n\t"     /* peb->EcCodeBitMap */
++         "eor x17, x9, x11\n\t"
++         "lsr x17, x17, #32\n\t"          /* stay inside the range of the bitmap */
++         "cbnz x17, .Lexit\n\t"
++         "lsr x17, x9, #18\n\t"
++         "ldr x16, [x16, x17, lsl #3]\n\t"
++         "lsr x17, x9, #12\n\t"
++         "lsr x16, x16, x17\n\t"
++         "tbz x16, #0, .Lexit\n\t"
++         "mov x11, x9\n\t"
++         "ret\n"
+          /* check for jmp sequence */
+          ".Ljmp:\n\t"
+          "ldrb w16, [x11]\n\t"
+diff --git a/include/Makefile.in b/include/Makefile.in
+index 4351581..6732311 100644
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -960,6 +960,7 @@ SOURCES = \
+ 	windowscontracts.idl \
+ 	windowsx.h \
+ 	wine/afd.h \
++	wine/arm64ec_fastpath.h \
+ 	wine/asm.h \
+ 	wine/atsvc.idl \
+ 	wine/condrv.h \
+diff --git a/include/wine/arm64ec_fastpath.h b/include/wine/arm64ec_fastpath.h
+new file mode 100644
+index 0000000..833fc64
+--- /dev/null
++++ b/include/wine/arm64ec_fastpath.h
+@@ -0,0 +1,41 @@
++/*
++ * x64 fast paths for functions implemented in ARM64EC code
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++
++#ifndef __WINE_ARM64EC_FASTPATH_H
++#define __WINE_ARM64EC_FASTPATH_H
++
++#include "wine/asm.h"
++
++/* Define the x64 entry point of an exported ARM64EC function.
++ *
++ * The ARM64EC implementation stays the reference: the code handles the common case without leaving
++ * emulation, and jumps to ARM64EC_FUNC(name) for everything else, with registers, stack and memory
++ * as they were on entry.
++ *
++ * It starts with an 8-byte nop whose displacement is the distance to the ARM64EC function. This lets
++ * arm64x_check_call() in ntdll find it, so that ARM64EC callers never end up in the x64 code.
++ */
++#define ARM64EC_FUNC(name) "\"#" name "\""
++#define ARM64EC_FASTPATH(name,code) \
++    __ASM_DEFINE_FUNC( "\"EXP+#" #name "\"", \
++                       ".byte 0x0f,0x1f,0x84,0x00\n\t"  /* nopl disp32(%rax,%rax) */ \
++                       ".long " ARM64EC_FUNC(#name) " - . - 4\n\t" \
++                       code )
++
++#endif  /* __WINE_ARM64EC_FASTPATH_H */

@@ -412,3 +412,71 @@ rootfs does have an i386 runtime, but blindly copying native fake X11 libraries
 into the real Wine rootfs would be incorrect. Gameplay, sound and controls were
 therefore not validated. Evidence: build/deadcells-dx-review.tar and
 build/deadcells-diagnostic.tar. No headless game launches were used.
+
+## Valve's ARM64 Steam client for protected games (2027-01-01)
+
+Games wrapped by Steam's own protection (an executable section named `.bind`) refuse to start without a
+running Steam client. For these VEXA starts Valve's ARM64 Linux client, signs it in with the saved
+session, and lets the game continue when the client is logged on. Other games never start it.
+`VEXA_STEAM_CLIENT=1` or `=0` in the launch environment overrules the choice. Nothing of the protection
+is removed or emulated.
+
+- `scripts/steam_client.py` builds the client's tar from the packages pinned in
+  `scripts/device/steam-arm64.lock.json`; `deploy.py` installs it to `files/steam-arm64`. The client is
+  Valve's and is in neither Git nor the APK. `--update` pins the version Valve offers now.
+- `steam_loader.c` (`libvexasteamld.so`) is the only program Android has to start. It maps the client's
+  glibc loader and answers the system calls Android kills apps for.
+- `steam_compat.c` is preloaded into the client (`libvexasteamcompat.so`) and, in a small variant, into
+  the emulated game (`libvexa_steam_game.so`): shared memory, name lookup, paths and programs the client starts.
+- `SteamClientHost.kt` starts it after the X server is up, watches `logs/connection_log.txt`, writes
+  `sipc/ready` (or `sipc/failed`), and stops it with the game. `proton_session.py` waits for that file.
+- Output of the last run: `files/steam-arm64/logs/vexa-client.log`.
+
+Limits: an internet connection is needed at each start, and the client works only with the x86 Proton
+runtime, so these games do not use Proton VEXA yet.
+
+## Fast x87 for 32-bit Windows games (2027-01-01)
+
+Dead Cells stalled for 50-60 ms about eight times a second in gameplay. Its sound thread spent most of its
+time in FEX's software 80-bit arithmetic while holding a lock that the main thread needs. 32-bit Windows
+games now start with `FEX_X87REDUCEDPRECISION=1`; Windows itself starts programs with 53-bit x87 precision.
+FEX's stack pass keeps 64-bit integers exact when they are only copied with `fild`/`fistp`.
+
+Measured on the phone: an x87 filter went from 66.3 ms to 2.6 ms with the same result, and Dead Cells from
+50-59 FPS to 84-114 FPS over about 110 seconds of play. `FEX_X87REDUCEDPRECISION=0` in the launch environment
+restores the exact mode.
+
+### Frames queued ahead (2027-01-01)
+
+Dead Cells (D3D11, blit model, one back buffer) ran the CPU and the GPU in turns: DXVK capped the
+frame latency at the back buffer count, so at one frame. Our DXVK now allows one more for blit model
+swap chains, as its D3D9 side always did. The game thread's wait for the GPU fell from 1.4 s to
+0.01 s per 5 s. The frame rate stayed near 100 because the phone's power limits then leave the game
+thread as the bottleneck: about 11.7 million cycles per frame at 1.3 GHz, 64% of it in the game's own
+code. Measured without a gain worth having: esync (fewer wineserver waits, no fewer cycles) and no TSO
+(7% fewer cycles, unsafe). Loading a save is 47% HashLink memory management and 24% PNG decoding;
+translating code is 1.4%, so a translation cache would not help there.
+
+### Loading work as native code (2027-01-01)
+
+Four guest routines that dominate loading in Dead Cells run as ARM64 code inside FEX: PNG Paeth filter,
+zlib `inflate_fast`, and HashLink's allocator and garbage collector mark loop
+(`FEX/Source/Tools/LinuxEmulation/NativeRoutines.h`). FEX recognises them by size and hash when it first
+translates them, so a different library version simply runs as before. Rare cases (new page, full mark
+stack, broken heap) go on in the guest code in the middle of the routine. `VEXA_NATIVE_ROUTINES=0` turns
+them off. Each was compared with the game's own DLL code on random and broken inputs: no difference.
+
+| Same save, phone warm | off | on |
+|---|---|---|
+| Loading the save | 25.9 s, 24.7 s | 20.4 s, 20.4 s |
+| Main thread CPU time up to the menu | 25.2 s, 26.1 s | 20.9 s, 21.0 s |
+
+Measure allocator changes on real heap pages, not on made-up ones. A version that looked at 16 blocks at
+once was 2.4x faster on full synthetic pages but 20% slower than the guest's algorithm on pages copied
+from the game, where there is a gap after every 2 to 11 objects. The version in use is 25 to 32% faster there.
+
+### Performance overlay
+
+The "Performance overlay" switch sets `DXVK_HUD=fps,cpuload,gpuload,compiler,left=20`. `cpuload` and `left`
+exist only in our DXVK: the load of the whole process over all cores and of the thread that created the
+swap chain, and an offset in percent of the width that keeps the text between the touch buttons.

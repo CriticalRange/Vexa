@@ -209,6 +209,26 @@ add_custom_command(TARGET vexavkcaps POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:vexavkcaps>
         ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/arm64-v8a/libvexavkcaps.so)
 
+# Proton VEXA: native ARM64 Wine runs in processes of its own, which load these libraries. Wine looks
+# them up by the names used on Linux; links in the runtime's lib directory lead there.
+add_library(vexaexec SHARED protonvexa/exec_bridge.c)
+target_link_libraries(vexaexec dl)
+add_library(vexasysvshm SHARED protonvexa/sysvshm.c)
+add_library(vexaalsa SHARED protonvexa/alsa.cpp)
+target_link_libraries(vexaalsa aaudio)
+add_library(vexasdl SHARED protonvexa/sdl_gamepad.cpp)
+# The Vulkan library presents through the same X11 code as the x86 runtime.
+add_library(vexavulkan SHARED protonvexa/vulkan_loader.cpp x11/vulkan_wsi.cpp x11/x11_present.cpp)
+target_compile_definitions(vexavulkan PRIVATE VEXA_PACED_BY_LOADER)
+target_include_directories(vexavulkan PRIVATE ${FEX_ROOT}/External/Vulkan-Headers/include)
+target_link_libraries(vexavulkan android log dl)
+foreach(VEXA_WINE_TARGET vexaexec vexasysvshm vexaalsa vexasdl vexavulkan)
+    target_compile_features(${VEXA_WINE_TARGET} PRIVATE cxx_std_20)
+    target_compile_options(${VEXA_WINE_TARGET} PRIVATE -O2 -g -fno-omit-frame-pointer -fvisibility=hidden -Wall -Wextra)
+    # Wine's processes have no C++ runtime of ours on their library path.
+    target_link_options(${VEXA_WINE_TARGET} PRIVATE -static-libstdc++ -Wl,--no-undefined)
+endforeach()
+
 # Optimize VEXA-owned bridge code in native Debug builds as well. Keep debug
 # information and frame pointers for guest/native crash and CPU attribution.
 # Imported FEX archives and independently built DXVK retain their own policies.

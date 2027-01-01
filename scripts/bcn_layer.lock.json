@@ -8,5 +8,5 @@
   "slangVersion": "2026.22",
   "slangWindowsArchiveSha256": "dd0c4a86bd44cdb7e9cf712af0c8ebf2fff1bba19fa5e3c128ff87384e8ff17b",
   "slangWindowsCompilerSha256": "8ae8e2683a90427e07207864921492f620ff171d1a7a990fb120a5f66cfe5ef6",
-  "policy": "VEXA BC to ASTC mip-object cache v2; GPU SHA-256 Merkle keys; bounded same-session residency and asynchronous persistence"
+  "policy": "Textures are decoded exactly up to a memory budget (VEXA_BCN_EXACT_MB), larger new ones become ASTC beyond it; optional mip-object cache v4 (VEXA_BCN_CACHE=1)"
 }

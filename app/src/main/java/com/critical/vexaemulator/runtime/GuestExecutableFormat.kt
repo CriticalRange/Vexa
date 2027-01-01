@@ -43,6 +43,33 @@ object GuestExecutableFormats {
         }
     }.getOrDefault(GuestExecutableFormat.OTHER)
 
+    /** Whether this is a 32-bit Windows program. */
+    fun is32BitWindows(file: File): Boolean = detect(file) == GuestExecutableFormat.PE && runCatching {
+        RandomAccessFile(file, "r").use { input ->
+            input.seek(60)
+            input.seek(readU32(input) + 4)
+            readU16(input) == 0x14c
+        }
+    }.getOrDefault(false)
+
+    /** Whether a Windows program has a section of this name. */
+    fun hasSection(file: File, name: String): Boolean = detect(file) == GuestExecutableFormat.PE && runCatching {
+        RandomAccessFile(file, "r").use { input ->
+            input.seek(60)
+            val offset = readU32(input)
+            input.seek(offset + 6)
+            val count = readU16(input)
+            input.seek(offset + 20)
+            val optionalSize = readU16(input)
+            val entry = ByteArray(40)
+            (0 until count).any { index ->
+                input.seek(offset + 24 + optionalSize + index * 40L)
+                input.readFully(entry)
+                String(entry, 0, 8, Charsets.ISO_8859_1).trimEnd('\u0000') == name
+            }
+        }
+    }.getOrDefault(false)
+
     private fun readU16(input: RandomAccessFile): Int = input.readUnsignedByte() or (input.readUnsignedByte() shl 8)
     private fun readU32(input: RandomAccessFile): Long = readU16(input).toLong() or (readU16(input).toLong() shl 16)
 }

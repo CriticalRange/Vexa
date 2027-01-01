@@ -1,0 +1,29 @@
+win32u: load the display driver before the Vulkan driver is initialized.
+
+A program whose first call is D3D11CreateDevice() or vkCreateInstance() could hang. vulkan_init_once() asked the
+lazily loaded display driver for its instance extensions. Loading it refreshes the display devices when they aren't
+known yet, this enumerates the Vulkan GPUs, and __wine_get_vulkan_driver() waited in pthread_once() for the
+initialization that the same thread was running.
+
+diff --git a/dlls/win32u/vulkan.c b/dlls/win32u/vulkan.c
+index be3548c..13208f3 100644
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -33,6 +33,7 @@
+ #include "ntstatus.h"
+ #define WIN32_NO_STATUS
+ #include "win32u_private.h"
++#include "ntgdi_private.h"
+ #include "ntuser_private.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(vulkan);
+@@ -5233,6 +5234,9 @@ const struct vulkan_funcs *__wine_get_vulkan_driver( UINT version )
+         return NULL;
+     }
+ 
++    /* Load the display driver first. The initialization needs it, and if it gets loaded from there,
++     * updating the display devices may ask for the Vulkan GPUs, which waits for init_once forever. */
++    init_display_driver();
+     pthread_once( &init_once, vulkan_init_once );
+     if (!vulkan_handle) return NULL;
+     return &vulkan_funcs;

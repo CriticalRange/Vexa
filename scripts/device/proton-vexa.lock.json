@@ -1,0 +1,119 @@
+{
+  "repository": "https://packages.termux.dev/apt/termux-main/",
+  "packages": [
+    {
+      "package": "brotli",
+      "version": "1.2.1",
+      "file": "pool/main/b/brotli/brotli_1.2.1_aarch64.deb",
+      "sha256": "4fba29438b2b44f8470d52173b4548e938542dc2fc632f8699be5a284cbb9485"
+    },
+    {
+      "package": "fontconfig",
+      "version": "2.19.0",
+      "file": "pool/main/f/fontconfig/fontconfig_2.19.0_aarch64.deb",
+      "sha256": "c3ec70da00eb4c454d6f27986e134884f4b31a595f0a221f25d523473e0cfe66"
+    },
+    {
+      "package": "freetype",
+      "version": "2.15.0",
+      "file": "pool/main/f/freetype/freetype_2.15.0_aarch64.deb",
+      "sha256": "fe217807b22aa40029874eb1d9e01b89a01b5f1e4f0556c4de9c8e83c4db4256"
+    },
+    {
+      "package": "libandroid-support",
+      "version": "29-1",
+      "file": "pool/main/liba/libandroid-support/libandroid-support_29-1_aarch64.deb",
+      "sha256": "f2f145d6135ad4843ac9670153be3e3944dc1e6f1736d46d2306c28f2b86f517"
+    },
+    {
+      "package": "libbz2",
+      "version": "1.0.8-8",
+      "file": "pool/main/libb/libbz2/libbz2_1.0.8-8_aarch64.deb",
+      "sha256": "4335d7f060650b0aabef545d1334c2f9f280223d5962e13c24a00ec934b794ba"
+    },
+    {
+      "package": "libexpat",
+      "version": "2.11.0",
+      "file": "pool/main/libe/libexpat/libexpat_2.11.0_aarch64.deb",
+      "sha256": "ac744cb7cd047997da4410ca11d356ca9c952aa474b14a0032414d5677e0fbf1"
+    },
+    {
+      "package": "libpng",
+      "version": "1.6.59",
+      "file": "pool/main/libp/libpng/libpng_1.6.59_aarch64.deb",
+      "sha256": "32d61f0b1a60cf7283aa3a80e288737493df2c6b84c8c749606b77c94a10f2b2"
+    },
+    {
+      "package": "libx11",
+      "version": "1.8.14",
+      "file": "pool/main/libx/libx11/libx11_1.8.14_aarch64.deb",
+      "sha256": "c5206ee9cc26a63985d110b57bc24f23c7c97505e6100c4d6a8547a1aeed5532"
+    },
+    {
+      "package": "libxau",
+      "version": "1.0.12-2",
+      "file": "pool/main/libx/libxau/libxau_1.0.12-2_aarch64.deb",
+      "sha256": "2d86bed61ce89dd8fdb55e565aede10155f2ce3adaccb61d5f1375aec3314083"
+    },
+    {
+      "package": "libxcb",
+      "version": "1.17.0-1",
+      "file": "pool/main/libx/libxcb/libxcb_1.17.0-1_aarch64.deb",
+      "sha256": "191c3642b6a8c754bc75b69b94a81858ecb5f18766dc085aff55559b8087ad34"
+    },
+    {
+      "package": "libxcursor",
+      "version": "1.2.3-1",
+      "file": "pool/main/libx/libxcursor/libxcursor_1.2.3-1_aarch64.deb",
+      "sha256": "9c5437a9be00f727d1c2ee55ec475ead27e235e6243f0011e2421575d6bc1fad"
+    },
+    {
+      "package": "libxdmcp",
+      "version": "1.1.5-2",
+      "file": "pool/main/libx/libxdmcp/libxdmcp_1.1.5-2_aarch64.deb",
+      "sha256": "caea0cf5c0028af0840774094b8900ef7afffd8f9bbd7b1abfbe66851f0d6077"
+    },
+    {
+      "package": "libxext",
+      "version": "1.3.7",
+      "file": "pool/main/libx/libxext/libxext_1.3.7_aarch64.deb",
+      "sha256": "6e98a24e0d1996d25f7db8d70ecae02cfe5fc146343428a065149003454c7fc9"
+    },
+    {
+      "package": "libxfixes",
+      "version": "6.0.2",
+      "file": "pool/main/libx/libxfixes/libxfixes_6.0.2_aarch64.deb",
+      "sha256": "d6791716490c45faae8d7fcfa782f93edceef692c79b61c40ef8191c4e546ef1"
+    },
+    {
+      "package": "libxi",
+      "version": "1.8.4",
+      "file": "pool/main/libx/libxi/libxi_1.8.4_aarch64.deb",
+      "sha256": "58a19a659db5a90c1557ab5c2ddd7b1c3449898e2dcbf6ffbc14ec02db56cba1"
+    },
+    {
+      "package": "libxrandr",
+      "version": "1.5.5",
+      "file": "pool/main/libx/libxrandr/libxrandr_1.5.5_aarch64.deb",
+      "sha256": "07d0ff1c6baa4d343d56706b71781af8ad4c494c345fee5dc542c53732ef08d2"
+    },
+    {
+      "package": "libxrender",
+      "version": "0.9.13",
+      "file": "pool/main/libx/libxrender/libxrender_0.9.13_aarch64.deb",
+      "sha256": "66b96ac572a9133836b638fb773b0dde4980541d9c49279a75a9ebace8f827c8"
+    },
+    {
+      "package": "ttf-dejavu",
+      "version": "2.37-8",
+      "file": "pool/main/t/ttf-dejavu/ttf-dejavu_2.37-8_all.deb",
+      "sha256": "3fa9352d528cb19aebcdd2de5d1fb0cb67b201be3ae264207fc1a277d2cfd6da"
+    },
+    {
+      "package": "zlib",
+      "version": "1.4",
+      "file": "pool/main/z/zlib/zlib_1.4_aarch64.deb",
+      "sha256": "e3027565ae50bcd8ba5113c988b589754ae192c9cc3e6afbe3e4ed7c06b2598e"
+    }
+  ]
+}

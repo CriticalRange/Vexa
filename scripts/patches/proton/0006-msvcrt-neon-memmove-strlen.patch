@@ -1,0 +1,170 @@
+msvcrt, ucrtbase, vcruntime140: NEON memmove, memcpy and strlen for ARM64 and ARM64EC.
+
+The generic code copies 8 bytes at a time, and shifts and merges words if source and destination are not equally
+aligned; strlen() looked at single bytes.
+
+diff --git a/dlls/msvcrt/string.c b/dlls/msvcrt/string.c
+index 6b4ffbf..497e829 100644
+--- a/dlls/msvcrt/string.c
++++ b/dlls/msvcrt/string.c
+@@ -1564,9 +1564,31 @@ int CDECL _atoldbl(_LDOUBLE *value, char *str)
+  */
+ size_t __cdecl strlen(const char *str)
+ {
++#if defined(__aarch64__) || defined(__arm64ec__)
++    /* aligned 16-byte loads never cross a page, so they can read past the end of the string */
++    const char *p = (const char *)((ULONG_PTR)str & ~(ULONG_PTR)15);
++    ULONG64 mask;
++
++    /* 4 bits of the mask for each byte that is zero */
++    __asm__ ( "ldr q0, [%1]\n\t"
++              "cmeq v0.16b, v0.16b, #0\n\t"
++              "shrn v0.8b, v0.8h, #4\n\t"
++              "fmov %0, d0" : "=r" (mask) : "r" (p) : "v0", "memory" );
++    mask >>= 4 * (str - p);
++    if (mask) return __builtin_ctzll( mask ) / 4;
++    __asm__ ( "1:\tldr q0, [%1, #16]!\n\t"
++              "cmeq v0.16b, v0.16b, #0\n\t"
++              "umaxp v1.16b, v0.16b, v0.16b\n\t"
++              "fmov %0, d1\n\t"
++              "cbz %0, 1b\n\t"
++              "shrn v0.8b, v0.8h, #4\n\t"
++              "fmov %0, d0" : "=&r" (mask), "+r" (p) : : "v0", "v1", "cc", "memory" );
++    return p - str + __builtin_ctzll( mask ) / 4;
++#else
+     const char *s = str;
+     while (*s) s++;
+     return s - str;
++#endif
+ }
+ 
+ /******************************************************************
+@@ -3050,10 +3072,128 @@ __ASM_GLOBAL_FUNC( sse2_memmove,
+ #else
+ # define MERGE(w1, sh1, w2, sh2) ((w1 >> sh1) | (w2 << sh2))
+ #endif
++#if defined(__aarch64__) || defined(__arm64ec__)
++/* more than 64 bytes */
++static void __attribute__((noinline)) neon_memmove_large( unsigned char *d, const unsigned char *s, size_t n )
++{
++    if ((size_t)d - (size_t)s >= n)
++    {
++        unsigned char *d_end = d + n;
++        const unsigned char *s_end = s + n;
++
++        if ((size_t)s - (size_t)d >= n)  /* no overlap, align the destination */
++        {
++            size_t head = 16 - ((size_t)d & 15);
++
++            __asm__ __volatile__( "ldr q0, [%1]\n\t"
++                                  "str q0, [%0]"
++                                  : : "r" (d), "r" (s) : "v0", "memory" );
++            d += head;
++            s += head;
++            n -= head;
++        }
++        /* save the last 64 bytes and copy blocks from the start until only these are left */
++        __asm__ __volatile__( "ldp q4, q5, [%4, #-64]\n\t"
++                              "ldp q6, q7, [%4, #-32]\n\t"
++                              "subs %2, %2, #64\n\t"
++                              "b.ls 2f\n"
++                              "1:\tldp q0, q1, [%1]\n\t"
++                              "ldp q2, q3, [%1, #32]\n\t"
++                              "add %1, %1, #64\n\t"
++                              "stp q0, q1, [%0]\n\t"
++                              "stp q2, q3, [%0, #32]\n\t"
++                              "add %0, %0, #64\n\t"
++                              "subs %2, %2, #64\n\t"
++                              "b.hi 1b\n"
++                              "2:\tstp q4, q5, [%3, #-64]\n\t"
++                              "stp q6, q7, [%3, #-32]"
++                              : "+r" (d), "+r" (s), "+r" (n) : "r" (d_end), "r" (s_end)
++                              : "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "cc", "memory" );
++    }
++    else if (d != s)
++    {
++        unsigned char *d_end = d + n;
++        const unsigned char *s_end = s + n;
++
++        /* the same from the end */
++        __asm__ __volatile__( "ldp q4, q5, [%4]\n\t"
++                              "ldp q6, q7, [%4, #32]\n\t"
++                              "subs %2, %2, #64\n\t"
++                              "b.ls 2f\n"
++                              "1:\tldp q0, q1, [%1, #-32]\n\t"
++                              "ldp q2, q3, [%1, #-64]!\n\t"
++                              "stp q0, q1, [%0, #-32]\n\t"
++                              "stp q2, q3, [%0, #-64]!\n\t"
++                              "subs %2, %2, #64\n\t"
++                              "b.hi 1b\n"
++                              "2:\tstp q4, q5, [%3]\n\t"
++                              "stp q6, q7, [%3, #32]"
++                              : "+r" (d_end), "+r" (s_end), "+r" (n) : "r" (d), "r" (s)
++                              : "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "cc", "memory" );
++    }
++}
++
++/* Unaligned accesses are cheap, so overlapping ones are used for everything that isn't a multiple of
++ * the vector size. All of the data that could be overwritten is loaded first.
++ */
++static void *neon_memmove( void *dst, const void *src, size_t n )
++{
++    unsigned char *d = dst;
++    const unsigned char *s = src;
++
++    if (n <= 16)
++    {
++        if (n >= 8)
++        {
++            ULONG64 a = *(const UNALIGNED ULONG64 *)s, b = *(const UNALIGNED ULONG64 *)(s + n - 8);
++            *(UNALIGNED ULONG64 *)d = a;
++            *(UNALIGNED ULONG64 *)(d + n - 8) = b;
++        }
++        else if (n >= 4)
++        {
++            UINT a = *(const UNALIGNED UINT *)s, b = *(const UNALIGNED UINT *)(s + n - 4);
++            *(UNALIGNED UINT *)d = a;
++            *(UNALIGNED UINT *)(d + n - 4) = b;
++        }
++        else if (n)
++        {
++            unsigned char a = s[0], b = s[n / 2], c = s[n - 1];
++            d[0] = a;
++            d[n / 2] = b;
++            d[n - 1] = c;
++        }
++        return dst;
++    }
++    if (n <= 32)
++    {
++        __asm__ __volatile__( "ldr q0, [%1]\n\t"
++                              "ldr q1, [%3, #-16]\n\t"
++                              "str q0, [%0]\n\t"
++                              "str q1, [%2, #-16]"
++                              : : "r" (d), "r" (s), "r" (d + n), "r" (s + n) : "v0", "v1", "memory" );
++        return dst;
++    }
++    if (n <= 64)
++    {
++        __asm__ __volatile__( "ldp q0, q1, [%1]\n\t"
++                              "ldp q2, q3, [%3, #-32]\n\t"
++                              "stp q0, q1, [%0]\n\t"
++                              "stp q2, q3, [%2, #-32]"
++                              : : "r" (d), "r" (s), "r" (d + n), "r" (s + n)
++                              : "v0", "v1", "v2", "v3", "memory" );
++        return dst;
++    }
++    neon_memmove_large( d, s, n );
++    return dst;
++}
++#endif
++
+ void * __cdecl memmove(void *dst, const void *src, size_t n)
+ {
+ #if defined(__x86_64__) && !defined(__arm64ec__)
+     return sse2_memmove(dst, src, n);
++#elif defined(__aarch64__) || defined(__arm64ec__)
++    return neon_memmove(dst, src, n);
+ #else
+     unsigned char *d = dst;
+     const unsigned char *s = src;

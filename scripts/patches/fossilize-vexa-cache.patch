@@ -77,7 +77,7 @@ index 6aa3e5c..dff0a1d 100644
  
  		if (writeonly_interface)
 diff --git a/layer/device.cpp b/layer/device.cpp
-index e0463dc..fe47e8b 100644
+index e0463dc..0211ae3 100644
 --- a/layer/device.cpp
 +++ b/layer/device.cpp
 @@ -26,6 +26,13 @@
@@ -94,11 +94,12 @@ index e0463dc..fe47e8b 100644
  
  namespace Fossilize
  {
-@@ -87,6 +94,172 @@ void Device::init(VkPhysicalDevice gpu_, VkDevice device_, Instance *pInstance_,
+@@ -87,6 +94,173 @@ void Device::init(VkPhysicalDevice gpu_, VkDevice device_, Instance *pInstance_,
  		pInstanceTable->GetPhysicalDeviceProperties(gpu, &props2.properties);
  	}
  
 +	initDiskCache(props2.properties);
++	tileImageCacheBug = props2.properties.vendorID == 0x13b5;
  	recorder = pInstance->getStateRecorderForDevice(&props2, pInstance->getApplicationInfo(), device_pnext);
  }
  }
@@ -268,10 +269,10 @@ index e0463dc..fe47e8b 100644
 +}
 +}
 diff --git a/layer/device.hpp b/layer/device.hpp
-index 2998a55..42413c8 100644
+index 2998a55..32a47bf 100644
 --- a/layer/device.hpp
 +++ b/layer/device.hpp
-@@ -24,6 +24,10 @@
+@@ -24,6 +24,11 @@
  
  #include "dispatch_helper.hpp"
  #include <atomic>
@@ -279,10 +280,11 @@ index 2998a55..42413c8 100644
 +#include <string>
 +#include <pthread.h>
 +#include <condition_variable>
++#include <unordered_set>
  
  namespace Fossilize
  {
-@@ -33,6 +37,21 @@ class Device
+@@ -33,6 +38,26 @@ class Device
  {
  public:
  	Device();
@@ -300,12 +302,17 @@ index 2998a55..42413c8 100644
 +    bool diskPending = false;
 +    bool diskStopping = false;
 +    void diskWriterMain();
++    // Shader modules that read the tile image; see readsTileImage in dispatch.cpp.
++    bool tileImageCacheBug = false;
++    std::mutex tileImageMutex;
++    std::unordered_set<VkShaderModule> tileImageModules;
++    std::unordered_set<VkPipeline> tileImageLibraries;
 +
  
  	void init(VkPhysicalDevice gpu, VkDevice device,
  	          Instance *pInstance,
 diff --git a/layer/dispatch.cpp b/layer/dispatch.cpp
-index 1ebe8ca..ef740b9 100644
+index 1ebe8ca..2afeb92 100644
 --- a/layer/dispatch.cpp
 +++ b/layer/dispatch.cpp
 @@ -27,6 +27,11 @@
@@ -320,7 +327,7 @@ index 1ebe8ca..ef740b9 100644
  
  // VALVE: do exports without .def file, see vk_layer.h for definition on non-Windows platforms
  #ifdef _MSC_VER
-@@ -876,18 +881,69 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateGraphicsPipelinesParanoid(Device *la
+@@ -876,18 +881,126 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateGraphicsPipelinesParanoid(Device *la
  	return final_res;
  }
  
@@ -337,6 +344,53 @@ index 1ebe8ca..ef740b9 100644
 +    return uint64_t(t.tv_sec) * 1000000000ull + t.tv_nsec;
 +}
 +
++// Mali's pipeline cache ignores the format of the color attachment, but a shader that reads the tile
++// image (VK_EXT_shader_tile_image) is compiled for it: a cached pipeline then reads wrong values.
++static bool declaresTileImage(const VkShaderModuleCreateInfo &info)
++{
++	const uint32_t *code = info.pCode;
++	const size_t count = info.codeSize / 4;
++	for (size_t i = 5; i < count && (code[i] & 0xffff) == 17 /* OpCapability */ && code[i] >> 16; i += code[i] >> 16)
++		if (i + 1 < count && code[i + 1] >= 4166 && code[i + 1] <= 4168)
++			return true;
++	return false;
++}
++
++static bool readsTileImage(Device *layer, uint32_t count, const VkGraphicsPipelineCreateInfo *infos)
++{
++	if (!layer->tileImageCacheBug)
++		return false;
++	for (uint32_t i = 0; i < count; i++)
++	{
++		// Linked from libraries: one of them may hold the shader.
++		if (auto *libraries = static_cast<const VkPipelineLibraryCreateInfoKHR *>(findpNext(infos[i].pNext, VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR)))
++		{
++			lock_guard<mutex> holder{ layer->tileImageMutex };
++			for (uint32_t j = 0; j < libraries->libraryCount && !layer->tileImageLibraries.empty(); j++)
++				if (layer->tileImageLibraries.count(libraries->pLibraries[j]))
++					return true;
++		}
++		for (uint32_t j = 0; j < infos[i].stageCount; j++)
++		{
++			auto &stage = infos[i].pStages[j];
++			if (stage.stage != VK_SHADER_STAGE_FRAGMENT_BIT)
++				continue;
++			if (stage.module != VK_NULL_HANDLE)
++			{
++				lock_guard<mutex> holder{ layer->tileImageMutex };
++				if (layer->tileImageModules.count(stage.module))
++					return true;
++			}
++			else if (auto *code = static_cast<const VkShaderModuleCreateInfo *>(findpNext(stage.pNext, VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO)))
++			{
++				if (declaresTileImage(*code))
++					return true;
++			}
++		}
++	}
++	return false;
++}
++
  static VKAPI_ATTR VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice device, VkPipelineCache pipelineCache,
                                                                uint32_t createInfoCount,
                                                                const VkGraphicsPipelineCreateInfo *pCreateInfos,
@@ -349,7 +403,9 @@ index 1ebe8ca..ef740b9 100644
 +    uint64_t locked = begin;
 +    auto *layer = get_device_layer(device);
 +    std::unique_lock<std::mutex> cacheLock(layer->diskMutex, std::defer_lock);
-+    bool cached = layer->diskCache != VK_NULL_HANDLE;
++    const bool uncacheable = readsTileImage(layer, createInfoCount, pCreateInfos);
++    if (uncacheable) pipelineCache = VK_NULL_HANDLE;
++    bool cached = layer->diskCache != VK_NULL_HANDLE && !uncacheable;
 +    if (cached) {
 +        cacheLock.lock();
 +        if (profile) locked = vexaShaderNow();
@@ -369,6 +425,14 @@ index 1ebe8ca..ef740b9 100644
 -		return CreateGraphicsPipelinesNormal(layer, device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
 +		result = CreateGraphicsPipelinesNormal(layer, device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
 +    const uint64_t afterCreate = profile ? vexaShaderNow() : 0;
++    if (layer->tileImageCacheBug && result == VK_SUCCESS) {
++        // Also takes out the handles of libraries destroyed since.
++        lock_guard<mutex> holder{ layer->tileImageMutex };
++        for (uint32_t i = 0; i < createInfoCount; i++) {
++            if (uncacheable && (pCreateInfos[i].flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR)) layer->tileImageLibraries.insert(pPipelines[i]);
++            else if (!layer->tileImageLibraries.empty()) layer->tileImageLibraries.erase(pPipelines[i]);
++        }
++    }
 +    uint64_t beforeSave = afterCreate;
 +    if (cached) {
 +        if (pipelineCache != layer->diskCache) {
@@ -393,7 +457,7 @@ index 1ebe8ca..ef740b9 100644
  }
  
  static VKAPI_ATTR VkResult VKAPI_CALL CreateComputePipelinesNormal(Device *layer,
-@@ -1020,12 +1076,50 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, Vk
+@@ -1020,12 +1133,50 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, Vk
                                                               const VkAllocationCallbacks *pAllocator,
                                                               VkPipeline *pPipelines)
  {
@@ -447,7 +511,7 @@ index 1ebe8ca..ef740b9 100644
  }
  
  static VKAPI_ATTR VkResult VKAPI_CALL CreateRayTracingPipelinesNormal(Device *layer,
-@@ -1278,6 +1372,7 @@ static VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocat
+@@ -1278,6 +1429,7 @@ static VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocat
  	void *key = getDispatchKey(device);
  	auto *layer = getLayerData(key, deviceData);
  
@@ -455,6 +519,24 @@ index 1ebe8ca..ef740b9 100644
  	layer->getTable()->DestroyDevice(device, pAllocator);
  	destroyLayerData(key, deviceData);
  }
+@@ -1313,6 +1465,17 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateShaderModule(VkDevice device, const
+ 
+ 	auto res = layer->getTable()->CreateShaderModule(device, pCreateInfo, pCallbacks, pShaderModule);
+ 
++	if (res == VK_SUCCESS && layer->tileImageCacheBug)
++	{
++		// Also takes out the handle of a module destroyed since.
++		const bool reads = declaresTileImage(*pCreateInfo);
++		lock_guard<mutex> holder{ layer->tileImageMutex };
++		if (reads)
++			layer->tileImageModules.insert(*pShaderModule);
++		else if (!layer->tileImageModules.empty())
++			layer->tileImageModules.erase(*pShaderModule);
++	}
++
+ 	if (res == VK_SUCCESS)
+ 	{
+ 		// Pass along the module identifier for later reference.
 diff --git a/layer/instance.cpp b/layer/instance.cpp
 index f74d0a3..995c777 100644
 --- a/layer/instance.cpp

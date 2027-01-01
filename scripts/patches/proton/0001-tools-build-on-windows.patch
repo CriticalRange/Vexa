@@ -1,0 +1,210 @@
+tools: run on Windows as the host of a cross build.
+
+Quote the arguments of child processes, keep command lines under the limit of 32767 characters (response files,
+shorter batches), copy files where a symlink would be installed, find wineg++ by its name without .exe, and don't
+put a 1 MB buffer on a 1 MB stack. Nothing of this ends up in the Android build.
+
+diff --git a/tools/install.c b/tools/install.c
+index 02e88c1..d6c19f8 100644
+--- a/tools/install.c
++++ b/tools/install.c
+@@ -94,7 +94,11 @@ static void spawn_cmdline( struct strarray args )
+  */
+ static void spawn_program( const char *prog, const char *arg, struct strarray files )
+ {
++#ifdef _WIN32
++    static const unsigned int max_cmdline = 16000;  /* strarray_spawn() must not need a response file */
++#else
+     static const unsigned int max_cmdline = 30000;  /* to be on the safe side */
++#endif
+     struct strarray args = empty_strarray, cmd = strarray_fromstring( prog, " " );
+     unsigned int len = 0;
+ 
+@@ -151,7 +155,7 @@ static void set_file_permissions( struct strarray files )
+ static void copy_file( const char *src, const char *dst )
+ {
+     int input, output;
+-    char buffer[1024 * 1024];
++    static char buffer[1024 * 1024];
+     ssize_t size, pos, ret;
+ 
+     if (verbose) printf( "%s -> %s\n", src, dst );
+@@ -250,7 +254,15 @@ static void install_symlink( const char *dest_dir, const char *src, const char *
+     unlink( dst );
+     if (symlink( src, dst )) fatal_perror( "cannot create symlink %s", dst );
+ #else
+-    fatal_error( "symlinks are not supported on Windows\n" );
++    /* install a copy, or nothing if the target isn't there yet */
++    char *from;
++
++    if (!dest_dir) dest_dir = get_dirname( dst );
++    else dst = strmake( "%s/%s", dest_dir, get_basename(dst) );
++    from = strmake( "%s/%s", dest_dir, src );
++    mkdir_p( dest_dir );
++    if (!CopyFileA( from, dst, FALSE ))
++        fprintf( stderr, "install: skipped link %s -> %s\n", dst, src );
+ #endif
+ }
+ 
+diff --git a/tools/makedep.c b/tools/makedep.c
+index a4ed58b..14f9f7a 100644
+--- a/tools/makedep.c
++++ b/tools/makedep.c
+@@ -428,7 +428,11 @@ static void output_filenames( struct strarray array )
+  */
+ static void output_multifiles_command( struct strarray files, const char *command, struct strarray args )
+ {
++#ifdef _WIN32
++    static const unsigned int max_cmdline = 16000;  /* leave room for what the shell adds */
++#else
+     static const unsigned int max_cmdline = 30000;  /* to be on the safe side */
++#endif
+     unsigned int len = 0;
+ 
+     if (!files.count) return;
+@@ -3787,9 +3791,18 @@ static void output_static_lib( struct makefile *make, unsigned int arch )
+     output( "\n" );
+     output( "\t%s%s -w --staticlib -o $@", cmd_prefix( "BUILD" ), winebuild );
+     output_filenames( target_flags[hybrid_arch ? hybrid_arch : arch] );
++#ifdef _WIN32
++    /* the command line is limited to 32767 characters */
++    if (make->object_files[arch].count + (hybrid_arch ? make->object_files[hybrid_arch].count : 0) > 200)
++        output( " @$@.rsp$(file >$@.rsp," );
++#endif
+     output_filenames_obj_dir( make, make->object_files[arch] );
+     if (hybrid_arch) output_filenames_obj_dir( make, make->object_files[hybrid_arch] );
+     if (!arch) output_filenames_obj_dir( make, make->unixobj_files );
++#ifdef _WIN32
++    if (make->object_files[arch].count + (hybrid_arch ? make->object_files[hybrid_arch].count : 0) > 200)
++        output( ")" );
++#endif
+     output( "\n" );
+     install_data_file( make, make->staticlib, name, arch_install_dirs[arch], NULL );
+ }
+diff --git a/tools/tools.h b/tools/tools.h
+index be569f8..706be93 100644
+--- a/tools/tools.h
++++ b/tools/tools.h
+@@ -330,8 +330,66 @@ static inline void strarray_trace( struct strarray args )
+ static inline int strarray_spawn( struct strarray args )
+ {
+ #ifdef _WIN32
+-    strarray_add( &args, NULL );
+-    return _spawnvp( _P_WAIT, args.str[0], args.str );
++    /* _spawnvp joins the arguments without quoting them, and a command line is limited to 32767
++     * characters: quote each argument, and pass long lists to the LLVM tools in a response file */
++    struct strarray quoted = empty_strarray;
++    char rsp[MAX_PATH] = "";
++    unsigned int len = 0;
++    int ret;
++
++    STRARRAY_FOR_EACH( arg, &args )
++    {
++        char *buf = xmalloc( 2 * strlen(arg) + 3 ), *d = buf;
++        const char *p;
++        unsigned int slashes = 0;
++
++        if (*arg && !strpbrk( arg, " \t\n\"" )) strcpy( buf, arg );
++        else
++        {
++            *d++ = '"';
++            for (p = arg; *p; p++)
++            {
++                if (*p == '\\') slashes++;
++                else
++                {
++                    if (*p == '"') for (slashes++; slashes; slashes--) *d++ = '\\';
++                    slashes = 0;
++                }
++                *d++ = *p;
++            }
++            while (slashes--) *d++ = '\\';
++            *d++ = '"';
++            *d = 0;
++        }
++        len += strlen( buf ) + 1;
++        strarray_add( &quoted, buf );
++    }
++    if (len > 30000)
++    {
++        char *dir = getenv( "TEMP" );
++        FILE *file;
++
++        snprintf( rsp, sizeof(rsp), "%s/wine-%u.rsp", dir ? dir : ".", (unsigned int)_getpid() );
++        if (!(file = fopen( rsp, "wb" ))) return -1;
++        for (unsigned int i = 2; i < args.count; i++)
++        {
++            /* the GNU response file syntax, which treats a backslash as an escape character */
++            fputc( '"', file );
++            for (const char *p = args.str[i]; *p; p++)
++            {
++                if (*p == '"' || *p == '\\') fputc( '\\', file );
++                fputc( *p, file );
++            }
++            fputs( "\"\n", file );
++        }
++        fclose( file );
++        quoted.count = 2;  /* lld-link looks for -lib only on the command line itself */
++        strarray_add( &quoted, strmake( "@%s", rsp ));
++    }
++    strarray_add( &quoted, NULL );
++    ret = _spawnvp( _P_WAIT, args.str[0], quoted.str );
++    if (rsp[0]) remove( rsp );
++    return ret;
+ #else
+     pid_t pid, wret;
+     int status;
+diff --git a/tools/winebuild/main.c b/tools/winebuild/main.c
+index 33d8713..4ea3a7f 100644
+--- a/tools/winebuild/main.c
++++ b/tools/winebuild/main.c
+@@ -572,6 +572,29 @@ static void check_target(void)
+ /*******************************************************************
+  *         main
+  */
++/* add the contents of @file arguments, one argument per word */
++static struct strarray expand_response_files( struct strarray files )
++{
++    struct strarray ret = empty_strarray;
++
++    STRARRAY_FOR_EACH( name, &files )
++    {
++        char buffer[4096];
++        FILE *file;
++
++        if (name[0] != '@' || !(file = fopen( name + 1, "r" )))
++        {
++            strarray_add( &ret, name );
++            continue;
++        }
++        while (fscanf( file, "%4095s", buffer ) == 1)
++            if (strcmp( buffer, "\\" )) strarray_add( &ret, xstrdup( buffer ));
++        fclose( file );
++    }
++    return ret;
++}
++
++
+ int main(int argc, char **argv)
+ {
+     struct strarray files;
+@@ -583,6 +606,7 @@ int main(int argc, char **argv)
+     if (is_pe()) unwind_tables = 1;
+ 
+     files = parse_options( argc, argv, short_options, long_options, 0, option_callback );
++    files = expand_response_files( files );
+ 
+     atexit( cleanup );  /* make sure we remove the output file on exit */
+ 
+diff --git a/tools/winegcc/winegcc.c b/tools/winegcc/winegcc.c
+index 4734648..66c8e9d 100644
+--- a/tools/winegcc/winegcc.c
++++ b/tools/winegcc/winegcc.c
+@@ -1634,6 +1634,7 @@ int main(int argc, char **argv)
+     atexit(clean_temp_files);
+ 
+     /* determine the processor type */
++    if (strendswith(argv[0], ".exe")) argv[0] = replace_extension( argv[0], ".exe", "" );
+     if (strendswith(argv[0], "winecpp")) processor = proc_cpp;
+     else if (strendswith(argv[0], "++")) processor = proc_cxx;
+ 

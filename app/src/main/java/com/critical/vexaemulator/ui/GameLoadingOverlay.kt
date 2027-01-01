@@ -80,13 +80,15 @@ fun bootSteps(
 ): List<BootStep> =
     listOfNotNull(
         BootStep("Preparing game files", "Checking the files needed to launch"),
-        cloudDetail?.let { BootStep("Syncing Steam Cloud", it) },
+        cloudDetail?.takeUnless { proton }?.let { BootStep("Syncing Steam Cloud", it) },
         BootStep("Preparing the player", "Connecting to the game session"),
         BootStep("Preparing the display", "Waiting for the game window"),
         BootStep(
             "Setting the game resolution",
             surfaceSize ?: "Matching the available display area",
         ),
+        // A Windows game's detail is about the Steam client that runs beside it.
+        cloudDetail?.takeIf { proton }?.let { BootStep("Starting Steam", it) },
         if (proton) {
             BootStep("Starting the Windows game", program?.title ?: "Opening the game")
         } else {

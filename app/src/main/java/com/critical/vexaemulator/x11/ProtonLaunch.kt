@@ -8,6 +8,7 @@ import com.critical.vexaemulator.runtime.CompatibilitySettings
 import com.critical.vexaemulator.runtime.GuestExecutableFormat
 import com.critical.vexaemulator.runtime.GuestExecutableFormats
 import com.critical.vexaemulator.runtime.LaunchRequest
+import com.critical.vexaemulator.steam.SteamClientHost
 import java.io.File
 
 /** PE launches stay on the 1280×720 X screen until a game is opened and sized. */
@@ -22,9 +23,13 @@ object ProtonLaunch {
 
     fun prepare(
         context: Context,
-        request: LaunchRequest,
+        original: LaunchRequest,
         programId: String? = null,
     ): LaunchRequest {
+        val steam = original.launchEnv.none { it.startsWith("VEXA_EPIC_APP=") } &&
+            SteamClientHost.isNeeded(File(original.executablePath), original.launchEnv)
+        val fast = original.copy(launchEnv = fastX87(original.launchEnv, File(original.executablePath)))
+        val request = if (steam) fast.copy(launchEnv = SteamClientHost.prepare(context, fast.launchEnv)) else fast
         val configured = CompatibilitySettings.environment(context)
         val configuredRoot =
             (configured + request.launchEnv)
@@ -43,19 +48,30 @@ object ProtonLaunch {
                 ?.substringAfter('=')
                 ?.takeIf { it.matches(appIdPattern) && it.any { digit -> digit != '0' } }
                 ?: throw IllegalArgumentException("Windows game needs a nonzero SteamAppId")
+        // The client is not connected to Proton VEXA yet, so such a game stays on the x86 runtime.
+        val native = !steam && ProtonVexa.isSelected(context, programId, request.launchEnv)
+        val hudProgramId = programId ?: if (com.critical.vexaemulator.epic.EpicIdentity.validCacheKey(appId)) appId else "steam-$appId"
+        val hudEnvironment = performanceHudEnvironment(
+            VexaPrefs.detailedDxvkHudFor(hudProgramId), request.launchEnv,
+        )
+        if (native) {
+            val prepared = ProtonVexa.prepare(context, request, appId, rootfs)
+            return prepared.copy(
+                launchEnv = prepared.launchEnv + ShaderPreparation.prepare(context, appId) +
+                    textureEnvironment(context.filesDir, context.applicationInfo.nativeLibraryDir, appId) + hudEnvironment,
+            )
+        }
         val home = File(context.filesDir, "compatdata/$appId/home").apply { mkdirs() }
         val prefix = File(context.filesDir, "compatdata/$appId/pfx")
         val temporary = File(context.filesDir, "wtmp").apply { mkdirs() }
         Os.chmod(temporary.path, 448)
         GuestInstaller.ensureCompatibilityHelper(context, rootfs)
         val epicBackend = if (epicApp != null) com.critical.vexaemulator.epic.LegendaryBackend.install(context, rootfs) else null
-        GuestInstaller.ensureGameGraphics(context, appId, File(request.executablePath))
+        (configured + request.launchEnv).lastOrNull { it.startsWith("VEXA_PROTON_PATH=") }?.substringAfter('=')?.let {
+            GuestInstaller.ensureWindowsGraphics(context, File(it), appId, File(request.executablePath))
+        }
         val shaderEnvironment = ShaderPreparation.prepare(context, appId)
         val textureEnvironment = textureEnvironment(context.filesDir, context.applicationInfo.nativeLibraryDir, appId)
-        val hudProgramId = programId ?: if (com.critical.vexaemulator.epic.EpicIdentity.validCacheKey(appId)) appId else "steam-$appId"
-        val hudEnvironment = performanceHudEnvironment(
-            VexaPrefs.detailedDxvkHudFor(hudProgramId), request.launchEnv,
-        )
         return request.copy(
             rootfsPath = rootfs.path,
             thunkHostPath = File(context.filesDir, "thunks/host").path,
@@ -69,7 +85,7 @@ object ProtonLaunch {
                     temporary = temporary.path,
                     socket = File(rootfs, "tmp/.X11-unix/X0").path,
                     overrides = request.launchEnv,
-                ) + shaderEnvironment + textureEnvironment + hudEnvironment + if (epicBackend != null) listOf(
+                ) + "VEXA_REFRESH_RATE=${ProtonVexa.refreshRate(context)}" + shaderEnvironment + textureEnvironment + hudEnvironment + if (epicBackend != null) listOf(
                     GuestNetworkSnapshot.prepare(context),
                     "VEXA_EPIC_GAMES_ROOT=${File(context.filesDir, "guests").path}",
                     "LEGENDARY_CONFIG_PATH=${com.critical.vexaemulator.epic.LegendaryBackend.config(context).path}",
@@ -81,12 +97,14 @@ object ProtonLaunch {
     }
 
     internal fun performanceHudEnvironment(enabled: Boolean, overrides: List<String>): List<String> =
-        if (enabled && overrides.none { it.startsWith("DXVK_HUD=") }) listOf("DXVK_HUD=full") else emptyList()
+        if (enabled && overrides.none { it.startsWith("DXVK_HUD=") }) listOf("DXVK_HUD=fps,cpuload,gpuload,compiler,left=20") else emptyList()
 
     /** Shared with native ELF launches; each stable game identity owns its cache. */
     internal fun textureEnvironment(files: File, nativeLibraries: String, gameKey: String): List<String> {
         require(gameKey.matches(Regex("[A-Za-z0-9_-]{1,128}"))) { "Invalid texture cache game identity" }
-        val cache = File(files, "texturecache/$gameKey/v2").apply {
+        // The encoder of version 2 made wrong colors. The layer checks the version too; this frees the space.
+        File(files, "texturecache/$gameKey/v2").deleteRecursively()
+        val cache = File(files, "texturecache/$gameKey/v3").apply {
             check(isDirectory || mkdirs()) { "Cannot create texture cache: $path" }
         }
         return listOf(
@@ -161,6 +179,15 @@ object ProtonLaunch {
         }).joinToString(":")
         return kept.filterNot { it.startsWith("LD_PRELOAD=") } + pinned + "PROTON_NO_ESYNC=$esync" + preload
     }
+
+    /**
+     * 32-bit Windows code does much of its arithmetic on the x87, and FEX's exact 80-bit emulation of that
+     * runs in software: Dead Cells' sound mixing held up every sixth frame. Windows starts programs
+     * with the x87 set to 53 bits, which is what the fast mode calculates with.
+     */
+    internal fun fastX87(environment: List<String>, executable: File): List<String> =
+        if (environment.any { it.startsWith("FEX_X87REDUCEDPRECISION=") } || !GuestExecutableFormats.is32BitWindows(executable)) environment
+        else environment + "FEX_X87REDUCEDPRECISION=1"
 
     /** Same-thread winex11 GL once must not wait on itself. Guest path, prepended. */
     internal fun glxOncePreload(overrides: List<String>): String {

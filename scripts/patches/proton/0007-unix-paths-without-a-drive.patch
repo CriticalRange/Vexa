@@ -1,0 +1,64 @@
+ntdll, win32u: handle files that no drive letter covers.
+
+Android lets an app open its own folders but not list /, so there may be no Z: that covers everything.
+get_full_path(): find_drive_nt_root() succeeds without a name in this case, and the NULL name crashed while starting
+a program by its Unix path. Use the \??\unix name, as unix_to_nt_file_name() does; it also leaves the argument
+intact on failure.
+win32u: fontconfig can list a font that can't be opened. It was added without a file name, which crashed in
+update_external_font_keys(). Skip it.
+
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index 72bfcc7..63b749a 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -4777,8 +4777,8 @@ NTSTATUS get_full_path( char *name, const WCHAR *curdir, UNICODE_STRING *nt_name
+     WCHAR *ret;
+     ULONG prefix_len, len = max( ARRAY_SIZE(unix_prefixW), wcslen(curdir) ) + strlen(name) + 1;
+ 
+-    /* special case for Unix file name */
+-    if (name[0] == '/' && !find_drive_nt_root( name, strlen(name), &ret, FILE_OPEN )) goto done;
++    /* special case for Unix file name, which may be outside of all drives */
++    if (name[0] == '/' && !unix_to_nt_file_name( name, &ret, FILE_OPEN )) goto done;
+ 
+     if (!(ret = malloc( len * sizeof(WCHAR) ))) return STATUS_NO_MEMORY;
+ 
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index 836bcbe..cf7d75d 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -6644,7 +6644,7 @@ static void update_external_font_keys(void)
+ 
+         path = get_nt_path( (WCHAR *)(buffer + info->DataOffset) );
+         if ((tmp = wcsrchr( value, ' ' )) && !facename_compare( tmp, true_type_suffixW, -1 )) *tmp = 0;
+-        if ((face = find_face_from_full_name( value )) && !wcsicmp( face->file, path ))
++        if ((face = find_face_from_full_name( value )) && face->file && !wcsicmp( face->file, path ))
+         {
+             face->flags |= ADDFONT_EXTERNAL_FOUND;
+             free( path );
+@@ -6671,6 +6671,7 @@ static void update_external_font_keys(void)
+         {
+             if (!(face->flags & ADDFONT_EXTERNAL_FONT)) continue;
+             if ((face->flags & ADDFONT_EXTERNAL_FOUND)) continue;
++            if (!face->file) continue;
+ 
+             lstrcpyW( value, face->full_name );
+             if (face->scalable) lstrcatW( value, true_type_suffixW );
+diff --git a/dlls/win32u/freetype.c b/dlls/win32u/freetype.c
+index 1b8fb80..fcc1839 100644
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -1252,7 +1252,13 @@ static void fontconfig_add_font( FcPattern *pattern, UINT flags )
+     if (pFcPatternGetInteger( pattern, FC_INDEX, 0, &face_index ) != FcResultMatch)
+         face_index = 0;
+ 
+-    ntdll_get_dos_file_name( unix_name, &dos_name, FILE_OPEN );
++    if (ntdll_get_dos_file_name( unix_name, &dos_name, FILE_OPEN ) || !dos_name)
++    {
++        /* fontconfig listed a file that we can't find, the face could never be loaded */
++        WARN( "ignoring inaccessible font %s\n", debugstr_a(unix_name) );
++        free( dos_name );
++        return;
++    }
+     add_unix_face( unix_name, dos_name, NULL, 0, face_index, flags, NULL );
+     free( dos_name );
+ }

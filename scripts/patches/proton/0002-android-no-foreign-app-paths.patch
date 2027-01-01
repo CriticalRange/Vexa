@@ -1,0 +1,57 @@
+Don't use paths of another app.
+
+Drive Z: and the Steam client library pointed into GameNative's private folder. Take them from WINE_ANDROID_DRIVE_Z,
+WINE_ANDROID_DRIVE_D and WINE_ANDROID_STEAMCLIENT, with / , the shared storage and $PREFIX/lib/libsteamclient.so as
+defaults. Create drive_c for a new prefix, which dosdevices/c: points to. Fail shmget() without a server instead of
+crashing in strncpy( NULL ).
+
+diff --git a/android/android_sysvshm/android_sysvshm.c b/android/android_sysvshm/android_sysvshm.c
+index a211566..d351441 100644
+--- a/android/android_sysvshm/android_sysvshm.c
++++ b/android/android_sysvshm/android_sysvshm.c
+@@ -41,6 +41,7 @@ static int find_shmemory_index(int shmid) {
+ static void sysvshm_connect() {
+     if (sysvshm_server_fd >= 0) return;
+     char* path = getenv("ANDROID_SYSVSHM_SERVER");
++    if (!path || !*path) return; // no server: shmget fails and X11 clients fall back to plain requests
+     
+     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+     if (fd < 0) return;
+diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+index 6714ddd..f61242c 100644
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -1365,10 +1365,13 @@ static int setup_config_dir(void)
+     if (!mkdir( "dosdevices", 0777 ))
+     {
+ #ifdef __ANDROID__
+-        mkdir( "drive_d", 0777 );
++        const char *drive_d = getenv( "WINE_ANDROID_DRIVE_D" );
++        const char *drive_z = getenv( "WINE_ANDROID_DRIVE_Z" );
++
++        mkdir( "drive_c", 0777 );
+         symlink( "../drive_c", "dosdevices/c:" );
+-        symlink( "/storage/emulated/0/", "dosdevices/d:" );
+-        symlink( "/data/data/app.gamenative/files/imagefs/", "dosdevices/z:" );
++        symlink( drive_d && *drive_d ? drive_d : "/storage/emulated/0/", "dosdevices/d:" );
++        symlink( drive_z && *drive_z ? drive_z : "/", "dosdevices/z:" );
+ #else
+         mkdir( "drive_c", 0777 );
+         symlink( "../drive_c", "dosdevices/c:" );
+diff --git a/lsteamclient/unixlib.cpp b/lsteamclient/unixlib.cpp
+index 6221135..a7bd517 100644
+--- a/lsteamclient/unixlib.cpp
++++ b/lsteamclient/unixlib.cpp
+@@ -782,7 +782,11 @@ static NTSTATUS steamclient_init( Params *params, bool wow64 )
+ #endif
+ 
+ #if defined(__ANDROID__)
+-    snprintf( path, PATH_MAX, "/data/data/app.gamenative/files/imagefs/usr/lib/libsteamclient.so" );
++    /* there is no standard location, the app has to tell where it keeps the library */
++    const char *steamclient_path = getenv( "WINE_ANDROID_STEAMCLIENT" );
++    const char *prefix = getenv( "PREFIX" );
++    if (steamclient_path && *steamclient_path) snprintf( path, PATH_MAX, "%s", steamclient_path );
++    else snprintf( path, PATH_MAX, "%s/lib/libsteamclient.so", prefix ? prefix : "" );
+ #else
+     snprintf( path, PATH_MAX, "%s/.steam/sdk" STEAM_ARCH "/steamclient.so", getenv( "HOME" ) );
+ #endif

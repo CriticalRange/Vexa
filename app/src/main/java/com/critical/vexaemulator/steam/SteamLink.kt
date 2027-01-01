@@ -378,6 +378,7 @@ object SteamLink {
         accountOnline.set(false)
         licenseList.set(emptyList())
         SteamSessionStore.clear(context.applicationContext)
+        scope.launch { SteamClientHost.forget(context.applicationContext) }
         runCatching { steamUser?.logOff() }
         _state.value = SteamUiState.SignedOut
         VexaLogger.log(LogLevel.INFO, LogCategory.CONFIG, "Steam signed out")

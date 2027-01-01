@@ -144,6 +144,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var guestLaunchStarted = false
     private var presentedView by mutableStateOf<View?>(null)
     private var windowsGuest by mutableStateOf(false)
+    private var wineRuntime by mutableStateOf(false)
     private var proton: ProtonSession? = null
     private var protonRequest: LaunchRequest? = null
     private fun directLaunchRequest(): LaunchRequest? {
@@ -303,6 +304,9 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var bootStarted by mutableStateOf(false)
     private var bootCloudDone by mutableStateOf(false)
     private var cloudDetail by mutableStateOf<String?>(null)
+    // The loading screen stays until Valve's client is signed in and the game may start.
+    private var steamStarting = false
+    private var steamReady by mutableStateOf(false)
     private var steamSkipVisible by mutableStateOf(false)
     private var steamSignInJob: Job? = null
     private val steamSignInSkipped = AtomicBoolean(false)
@@ -326,8 +330,10 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val bootStep: Int
         get() = listOfNotNull(
             bootInstalled,
-            bootCloudDone.takeIf { cloudDetail != null },
-            bootConnected, bootLandscape, bootPublished, bootStarted,
+            bootCloudDone.takeIf { cloudDetail != null && !windowsGuest },
+            bootConnected, bootLandscape, bootPublished,
+            steamReady.takeIf { cloudDetail != null && windowsGuest },
+            bootStarted,
         ).takeWhile { it }.size
     private var surfaceSizeLabel by mutableStateOf<String?>(null)
     private val sessionStartMs = System.currentTimeMillis()
@@ -379,12 +385,13 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     // Read by Vexa_GetVsyncOff before each present, so a change works at once.
-    private fun publishVsync(rootfs: String) {
+    private fun publishVsync(rootfs: String) = publishVsync(java.io.File(rootfs, "tmp/vexa-vsync"))
+
+    private fun publishVsync(file: java.io.File) {
         runCatching {
-            val dir = java.io.File(rootfs, "tmp")
-            dir.mkdirs()
+            file.parentFile?.mkdirs()
             val off = VexaPrefs.uncappedFor(intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty())
-            java.io.File(dir, "vexa-vsync").writeText(if (off) "off\n" else "game\n")
+            file.writeText(if (off) "off\n" else "game\n")
         }
     }
 
@@ -421,14 +428,20 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var pointerOut: java.io.FileOutputStream? = null
     private var pointerBytes = 0L
 
+    /** Set while a game runs in Proton VEXA, whose controller reads this file. */
+    private var wineController: java.io.File? = null
+
+    /** The game has a real controller, so the keys and clicks standing in for one stay out. */
+    private var controllerOnly = false
+
     private fun writePointer(type: Int, x: Int, y: Int, state: Int) {
-        val root = guestRootfs ?: return
+        val records = wineController ?: guestRootfs?.let { java.io.File(it, "tmp/vexa-pointer") } ?: return
         try {
             var out = pointerOut
             if (out == null || pointerBytes > 1_000_000L) {
                 val rollover = out != null
                 out?.close()
-                val file = java.io.File(root, "tmp/vexa-pointer")
+                val file = records
                 file.parentFile?.mkdirs()
                 // Rollover truncates; the guest reader restarts when the file shrinks.
                 out = java.io.FileOutputStream(file, !rollover)
@@ -889,6 +902,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     gameView = presentedView ?: gameSurfaceView,
                     program = program,
                     proton = windowsGuest,
+                    vsyncSwitch = !windowsGuest || wineRuntime,
                     runtimePid = lastRuntimePid,
                     workerConnectionState = workerConnectionState,
                     sessionStartMs = sessionStartMs,
@@ -914,6 +928,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     onVsyncOff = { off ->
                         VexaPrefs.updateUncappedFor(intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty(), off)
                         guestRootfs?.let { publishVsync(it) }
+                        if (wineRuntime) publishVsync(com.critical.vexaemulator.x11.ProtonVexa.vsyncFile(this))
                     },
                     hideFilters = hideFilters,
                     onHideFilters = { hideFilters = !hideFilters },
@@ -1052,7 +1067,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     ) {
         val session = proton
         if (session != null) {
-            session.setKeysym(keysym, down)
+            if (!(controllerOnly && synth)) session.setKeysym(keysym, down)
             return
         }
         writePointer(if (down) 2 else 3, keysym, 0, if (synth) PadCtl.SYNTH_FLAG else 0)
@@ -1068,7 +1083,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             ) {
                 val session = proton
                 if (session != null) {
-                    session.pointer(type, x, y, state)
+                    if (!controllerOnly) session.pointer(type, x, y, state)
                     return
                 }
                 writePointer(
@@ -1536,7 +1551,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             null
         } ?: return position
         val (read, text) = chunk
-        if (showLoading) {
+        if (showLoading && !steamStarting) {
             withContext(Dispatchers.Main.immediate) { showLoading = false }
         }
         text.lineSequence().map { it.trimEnd() }.filter { it.isNotEmpty() }.forEach { line ->
@@ -1557,11 +1572,19 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     LogCategory.FAILURE,
                     "Windows launch failed: ${failure.message}",
                 )
-                reportGameFailure("The Windows game could not be prepared. Check the game files and settings, then try again. Open logs for details.")
+                reportGameFailure((failure as? com.critical.vexaemulator.steam.SteamClientException)?.message
+                    ?: "The Windows game could not be prepared. Check the game files and settings, then try again. Open logs for details.")
                 finish()
                 return
             }
         windowsGuest = true
+        if (com.critical.vexaemulator.x11.ProtonVexa.RUNTIME in prepared.launchEnv) {
+            wineRuntime = true
+            wineController = com.critical.vexaemulator.x11.ProtonVexa.padFile(this)
+            controllerOnly = !pad.profile.sendFallbackToSdl &&
+                !VexaPrefs.padKeysFor(intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty())
+            publishVsync(com.critical.vexaemulator.x11.ProtonVexa.vsyncFile(this))
+        }
         cloudDetail = null
         bootInstalled = true
         bootLandscape = true
@@ -1583,7 +1606,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         startGuestOutputTail(JFile(prepared.artifactDirectory))
         lifecycleScope.launch {
             delay(12000)
-            if (showLoading) {
+            if (showLoading && !steamStarting) {
                 showLoading = false
                 VexaLogger.log(
                     LogLevel.WARN,
@@ -1610,14 +1633,43 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         sendStartRuntime(request)
         bootStarted = true
         session.view.requestFocus()
+        if (com.critical.vexaemulator.steam.SteamClientHost.isUsedBy(request.launchEnv)) startSteamClient()
         lifecycleScope.launch {
             delay(450)
+            while (steamStarting) delay(250)
             showLoading = false
             session.view.requestFocus()
         }
     }
 
+    /** The game's session waits for this. Its X server is up by now, which the client needs. */
+    private fun startSteamClient() {
+        steamStarting = true
+        cloudDetail = "Signing in to your account"
+        lifecycleScope.launch {
+            try {
+                com.critical.vexaemulator.steam.SteamClientHost.start(applicationContext)
+                steamReady = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                VexaLogger.log(LogLevel.ERROR, LogCategory.FAILURE, "Steam client failed: ${failure.message}")
+                reportGameFailure((failure as? com.critical.vexaemulator.steam.SteamClientException)?.message
+                    ?: "The Steam client could not start. Try again, or open logs for details.")
+                closeGameActivity()
+            } finally {
+                steamStarting = false
+            }
+        }
+    }
+
     private fun releaseProton() {
+        protonRequest?.let {
+            if (com.critical.vexaemulator.steam.SteamClientHost.isUsedBy(it.launchEnv)) {
+                val app = applicationContext
+                kotlin.concurrent.thread { com.critical.vexaemulator.steam.SteamClientHost.stop(app) }
+            }
+        }
         proton?.release()
         proton = null
         protonRequest = null
@@ -1640,6 +1692,7 @@ private fun GameScreen(
     gameView: View,
     program: GuestProgram?,
     proton: Boolean,
+    vsyncSwitch: Boolean,
     runtimePid: Int?,
     workerConnectionState: Int,
     sessionStartMs: Long,
@@ -1748,7 +1801,7 @@ private fun GameScreen(
                         onToggleStretch = onToggleStretch,
                         vsyncOff = vsyncOff,
                         // Windows games present through the X11 bridge, which has no such switch.
-                        onVsyncOff = if (proton) null else { off ->
+                        onVsyncOff = if (!vsyncSwitch) null else { off ->
                             vsyncOff = off
                             onVsyncOff(off)
                         },

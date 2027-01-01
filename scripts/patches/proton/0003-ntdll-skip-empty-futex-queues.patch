@@ -1,0 +1,123 @@
+ntdll: wake nobody without taking the queue lock.
+
+Every release of an uncontended SRW lock calls RtlWakeAddressAll(), which took and released a spinlock to look at
+an empty list. Count the waiters of each queue and return when there are none; see queue_has_waiters() for why no
+wakeup can be lost.
+
+Also fix a race that is older than this change. The wakers cleared entry->addr first and unlinked the entry after
+that, but the waiter looks at entry->addr without the lock. A thread that got a stray alert, e.g. one meant for an
+earlier thread with the same id, could return and reuse the stack memory of an entry that was still being unlinked.
+That corrupts the list, and another waiter sleeps forever. Clear entry->addr last.
+
+diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
+index 18e61e4..ceaf5ba 100644
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -834,9 +834,12 @@ struct futex_queue
+ {
+     struct list queue;
+     LONG lock;
++    LONG waiters;   /* number of threads inside RtlWaitOnAddress() */
+ };
+ 
+-static struct futex_queue futex_queues[256];
++struct futex_queue futex_queues[256];  /* also used in fastpath_x86_64.c */
++
++C_ASSERT( sizeof(void *) != 8 || (sizeof(struct futex_queue) == 24 && offsetof( struct futex_queue, waiters ) == 20) );
+ 
+ static struct futex_queue *get_futex_queue( const void *addr )
+ {
+@@ -856,6 +859,15 @@ static void spin_unlock( LONG *lock )
+     InterlockedExchange( lock, 0 );
+ }
+ 
++/* Check whether anybody could be waiting, without taking the lock. Waiters increment the count before
++ * comparing the value, and wakers change the value before reading the count, with a full barrier in between
++ * on both sides. So either the waiter sees the new value or the waker sees the waiter. */
++static BOOL queue_has_waiters( struct futex_queue *queue )
++{
++    MemoryBarrier();
++    return ReadNoFence( &queue->waiters ) != 0;
++}
++
+ static BOOL compare_addr( const void *addr, const void *cmp, SIZE_T size )
+ {
+     switch (size)
+@@ -891,6 +903,9 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
+     entry.addr = addr;
+     entry.tid = GetCurrentThreadId();
+ 
++    InterlockedIncrement( &queue->waiters );
++    MemoryBarrier();
++
+     spin_lock( &queue->lock );
+ 
+     /* Do the comparison inside of the spinlock, to reduce spurious wakeups. */
+@@ -898,6 +913,7 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
+     if (!compare_addr( addr, cmp, size ))
+     {
+         spin_unlock( &queue->lock );
++        InterlockedDecrement( &queue->waiters );
+         return STATUS_SUCCESS;
+     }
+ 
+@@ -910,13 +926,14 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
+     ret = NtWaitForAlertByThreadId( NULL, timeout );
+ 
+     /* We may have already been removed by a call to RtlWakeAddressSingle() or RtlWakeAddressAll(). */
+-    if (entry.addr)
++    if (ReadPointerAcquire( (void **)&entry.addr ))
+     {
+         spin_lock( &queue->lock );
+         if (entry.addr)
+             list_remove( &entry.entry );
+         spin_unlock( &queue->lock );
+     }
++    InterlockedDecrement( &queue->waiters );
+ 
+     TRACE("returning %#lx\n", ret);
+ 
+@@ -937,6 +954,7 @@ void WINAPI RtlWakeAddressAll( const void *addr )
+     TRACE("%p\n", addr);
+ 
+     if (!addr) return;
++    if (!queue_has_waiters( queue )) return;
+ 
+     spin_lock( &queue->lock );
+ 
+@@ -947,7 +965,6 @@ void WINAPI RtlWakeAddressAll( const void *addr )
+     {
+         if (entry->addr == addr)
+         {
+-            entry->addr = NULL;
+             list_remove( &entry->entry );
+             if (count == ARRAY_SIZE(tids))
+             {
+@@ -955,6 +972,8 @@ void WINAPI RtlWakeAddressAll( const void *addr )
+                 count = 0;
+             }
+             tids[count++] = (HANDLE)(ULONG_PTR)entry->tid;
++            /* The waiter may return and reuse its stack as soon as it sees this. */
++            WritePointerRelease( (void **)&entry->addr, NULL );
+         }
+     }
+ 
+@@ -977,6 +996,7 @@ void WINAPI RtlWakeAddressSingle( const void *addr )
+     TRACE("%p\n", addr);
+ 
+     if (!addr) return;
++    if (!queue_has_waiters( queue )) return;
+ 
+     spin_lock( &queue->lock );
+ 
+@@ -994,8 +1014,9 @@ void WINAPI RtlWakeAddressSingle( const void *addr )
+             /* Remove this entry from the queue, so that a simultaneous call to
+              * RtlWakeAddressSingle() will not also wake it—two simultaneous
+              * calls must wake at least two waiters if they exist. */
+-            entry->addr = NULL;
+             list_remove( &entry->entry );
++            /* The waiter may return and reuse its stack as soon as it sees this. */
++            WritePointerRelease( (void **)&entry->addr, NULL );
+             break;
+         }
+     }

@@ -1,6 +1,7 @@
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include "vulkan_wsi.h"
 #include "x11_present.h"
+#include "performance_hints.h"
 #include <algorithm>
 #include <atomic>
 #include <android/hardware_buffer.h>
@@ -1758,6 +1759,24 @@ VkResult Images(VkDevice, VkSwapchainKHR chain, uint32_t *n, VkImage *out) {
     v.push_back(i.image);
   return Enumerate(v, n, out);
 }
+#ifndef VEXA_PACED_BY_LOADER
+// The time frames waited for a free image, which is the display's doing and not work.
+std::atomic<int64_t> displayWaitNs{0};
+// Keeps the threads that make frames from being scheduled at the lowest clocks. Dead Cells'
+// D3D thread ran at 0.55 GHz while the game waited for it.
+void HintFrame() {
+  static const double rate = [] { const char *v = std::getenv("VEXA_REFRESH_RATE"); return v ? std::atof(v) : 0.0; }();
+  if (rate < 20) return;
+  static std::mutex hintMutex;
+  static Vexa::X11::PerformanceHints hints;
+  static std::chrono::steady_clock::time_point previous{};
+  std::lock_guard lock(hintMutex);
+  const auto now = std::chrono::steady_clock::now();
+  const std::chrono::nanoseconds waited(displayWaitNs.exchange(0));
+  if (previous.time_since_epoch().count()) hints.Frame(now - previous - waited, rate);
+  previous = now;
+}
+#endif
 VkResult Acquire(VkDevice device, VkSwapchainKHR chain, uint64_t timeout,
                  VkSemaphore semaphore, VkFence fence, uint32_t *out) {
   std::shared_ptr<Swapchain> owner;
@@ -1849,6 +1868,12 @@ VkResult Acquire(VkDevice device, VkSwapchainKHR chain, uint64_t timeout,
         WsiLog( "[VEXA][X11-WSI] acquire waiting jobs=%zu images=%s\n", s.jobs.size(), state.c_str());
       }
     }
+#ifndef VEXA_PACED_BY_LOADER
+    struct DisplayWait {
+      Clock::time_point start = Clock::now();
+      ~DisplayWait() { displayWaitNs += std::chrono::nanoseconds(Clock::now() - start).count(); }
+    } displayWait;
+#endif
     if (deadline == Clock::time_point::max()) s.changed.wait(lock);
     else if (s.changed.wait_until(lock, deadline) == std::cv_status::timeout) {
       // Recheck state at the deadline: an IdleNotify may have raced expiry.
@@ -2009,6 +2034,9 @@ VkResult Present(VkQueue queue, const VkPresentInfoKHR *info) {
                                            : std::chrono::steady_clock::time_point{};
   if (!info)
     return Fail("Invalid Present arguments", VK_ERROR_INITIALIZATION_FAILED);
+#ifndef VEXA_PACED_BY_LOADER
+  HintFrame();
+#endif
   const PresentExtras ex = ReadPresentExtras(info->pNext);
   auto signalAll = [&](VkResult code) {
     if (!PresentFencesMatch(info, ex) || !PresentSignalsFence(code)) return;

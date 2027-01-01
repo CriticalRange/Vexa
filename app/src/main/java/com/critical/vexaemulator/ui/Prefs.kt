@@ -104,6 +104,12 @@ object VexaPrefs {
     fun uncappedFor(programId: String): Boolean = gameBool(programId, "fps", uncappedFps)
     fun detailedDxvkHudFor(programId: String): Boolean = gameBool(programId, "dxvk_hud", detailedDxvkHud)
     fun updateDetailedDxvkHudFor(programId: String, enabled: Boolean) = putGameBool(programId, "dxvk_hud", enabled)
+    /** Native ARM64 Proton instead of the emulated x86 one. */
+    fun protonVexaFor(programId: String): Boolean = gameBool(programId, "proton_vexa", false)
+    fun updateProtonVexaFor(programId: String, enabled: Boolean) = putGameBool(programId, "proton_vexa", enabled)
+    /** Proton VEXA shows games a real controller; this sends keys and clicks instead. */
+    fun padKeysFor(programId: String): Boolean = gameBool(programId, "pad_keys", false)
+    fun updatePadKeysFor(programId: String, enabled: Boolean) = putGameBool(programId, "pad_keys", enabled)
     fun stretchFor(programId: String): Boolean = gameBool(programId, "stretch", stretchFullscreen)
 
     fun updateVulkanFor(programId: String, enabled: Boolean) = putGameBool(programId, "vulkan", enabled)

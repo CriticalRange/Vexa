@@ -17,12 +17,15 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <mutex>
 #include <spawn.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+extern "C" void Vexa_ReportGuestExit(int status); // launch.cpp
 
 namespace {
 using Vexa::Common::Code;
@@ -93,6 +96,111 @@ struct SessionGuard {
     SessionGuard(const SessionGuard &) = delete;
     SessionGuard &operator=(const SessionGuard &) = delete;
 };
+
+struct Step {
+    std::vector<std::string> command;
+    bool required; // its exit code decides the session's result
+    std::function<Result()> before{};
+    std::function<void()> after{};
+};
+
+// Runs the steps one after another in a process group of their own and, whatever happened, ends
+// every process that carries the session's token. With a log directory their output goes to the
+// files the app shows; FEX's loader does that for its own programs.
+Result RunSession(JNIEnv *jni, const std::string &loader, const std::string &token, std::vector<std::string> env,
+                  const std::vector<Step> &steps, const std::string &data, const std::string &logs = {}) {
+    SessionGuard guardian;
+    const int guardError = vexa_start_session_guard(loader.c_str(), token.c_str(), &guardian.guard);
+    if (guardError)
+        return Failure(Code::CompatibilitySpawnFailed, "Cannot start compatibility session guard", strerror(guardError));
+    struct Cleanup {
+        const std::string &token;
+        ~Cleanup() {
+            std::lock_guard<std::mutex> lock(sessionMutex);
+            SignalSession(-1, token, SIGKILL);
+            sessionPid = -1; sessionToken.clear();
+        }
+    };
+    {
+        std::lock_guard<std::mutex> lock(sessionMutex);
+        if (!sessionToken.empty()) return Failure(Code::AlreadyStarted, "Compatibility session already active");
+        sessionToken = token;
+    }
+    Cleanup cleanup{token};
+    std::vector<char *> envp;
+    for (auto &entry : env) envp.push_back(entry.data());
+    envp.push_back(nullptr);
+    for (const auto &step : steps) {
+        if (step.before)
+            if (auto result = step.before(); !result.Ok()) return result;
+        std::vector<char *> argv;
+        for (const auto &entry : step.command) argv.push_back(const_cast<char *>(entry.c_str()));
+        argv.push_back(nullptr);
+        posix_spawnattr_t attr;
+        int error = posix_spawnattr_init(&attr);
+        if (error) return Failure(Code::CompatibilitySpawnFailed, "Cannot initialise spawn attributes", strerror(error));
+        error = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+        if (!error) error = posix_spawnattr_setpgroup(&attr, 0);
+        if (error) { posix_spawnattr_destroy(&attr); return Failure(Code::CompatibilitySpawnFailed, "Cannot isolate Proton process group", strerror(error)); }
+        posix_spawn_file_actions_t files;
+        posix_spawn_file_actions_init(&files);
+        posix_spawn_file_actions_addopen(&files, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        for (const auto &[descriptor, name] : {std::pair{STDOUT_FILENO, "/guest_stdout.log"}, std::pair{STDERR_FILENO, "/fex_stderr.log"}})
+            posix_spawn_file_actions_addopen(&files, descriptor, (logs + name).c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+        pid_t pid = -1;
+        {
+            // Publish PID atomically with spawn so Stop cannot miss a just-created child.
+            std::lock_guard<std::mutex> lock(sessionMutex);
+            if (sessionCancelled.load()) { posix_spawnattr_destroy(&attr); posix_spawn_file_actions_destroy(&files); return Failure(Code::CompatibilitySpawnFailed, "Compatibility launch cancelled"); }
+            error = posix_spawn(&pid, argv[0], logs.empty() ? nullptr : &files, &attr, argv.data(), envp.data());
+            if (!error) sessionPid = pid;
+        }
+        posix_spawnattr_destroy(&attr);
+        posix_spawn_file_actions_destroy(&files);
+        if (error) return Failure(Code::CompatibilitySpawnFailed, "Cannot spawn Proton process", strerror(error));
+        VEXA_LOGI(jni, "PROTON", "Separate Proton session started", Vexa::Log::AddFields({
+            Vexa::Log::F("pid", pid), Vexa::Log::F("guardPid", guardian.guard.pid),
+            Vexa::Log::F("program", step.command.back()), Vexa::Log::F("compatdata", data)}).c_str());
+        int status = 0;
+        pid_t waited;
+        do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+        const int waitError = errno;
+        {
+            std::lock_guard<std::mutex> lock(sessionMutex);
+            sessionPid = -1;
+        }
+        if (waited < 0) return Failure(Code::CompatibilitySpawnFailed, "Cannot wait for Proton process", strerror(waitError));
+        const int exit = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+        if (exit != 0 && step.required) return Failure(Code::CompatibilityGuestFailed, "Proton session failed", "exit=" + std::to_string(exit));
+        if (exit == 0 && step.after) step.after();
+    }
+    // Every required step ended well; without this the app reports the initial "internal error".
+    Vexa_ReportGuestExit(0);
+    return Result::Success(Phase::Execute);
+}
+
+// Puts libraries of ours into the prefix, where Windows programs find them.
+Result InstallModules(const std::string &runtime, const std::string &prefix, const std::vector<std::pair<std::string, std::string>> &directories) {
+    namespace fs = std::filesystem;
+    for (const auto &[source, target] : directories) {
+        std::error_code ec;
+        const fs::path directory = prefix + "/drive_c/windows/" + target;
+        fs::create_directories(directory, ec);
+        for (const auto &entry : fs::directory_iterator(runtime + "/" + source, ec)) {
+            if (entry.path().extension() != ".dll") continue;
+            const auto installed = directory / entry.path().filename();
+            std::error_code ignored;
+            // wineboot may write Wine's own file over ours, so look at the file instead of a stamp.
+            if (fs::file_size(installed, ignored) == entry.file_size(ignored) &&
+                fs::last_write_time(installed, ignored) >= entry.last_write_time(ignored) && !fs::is_symlink(installed)) continue;
+            const auto temporary = installed.string() + ".vexa-new";
+            fs::copy_file(entry.path(), temporary, fs::copy_options::overwrite_existing, ec);
+            if (!ec) fs::rename(temporary, installed, ec);
+            if (ec) return Failure(Code::BadCompatibilityConfig, "Cannot put a library into the prefix", installed.string() + ": " + ec.message());
+        }
+    }
+    return Result::Success(Phase::Preflight);
+}
 
 Result RunProton(JNIEnv *jni, const Vexa::Common::Paths &paths,
                  std::vector<std::string> env, const std::vector<std::string> &args) {
@@ -264,51 +372,73 @@ Result RunProton(JNIEnv *jni, const Vexa::Common::Paths &paths,
             else ++it;
         if (present) Set(env, transfer, value);
     }
-    SessionGuard guardian;
-    const int guardError = vexa_start_session_guard(loader.c_str(), token.c_str(), &guardian.guard);
-    if (guardError)
-        return Failure(Code::CompatibilitySpawnFailed, "Cannot start compatibility session guard", strerror(guardError));
     std::vector<std::string> command{loader, "--vexa-start", python, script, proton, paths.executable};
     command.insert(command.end(), args.begin(), args.end());
-    std::vector<char *> argv, envp;
-    for (auto &entry : command) argv.push_back(entry.data());
-    for (auto &entry : env) envp.push_back(entry.data());
-    argv.push_back(nullptr); envp.push_back(nullptr);
-    posix_spawnattr_t attr;
-    int attrError = posix_spawnattr_init(&attr);
-    if (attrError) return Failure(Code::CompatibilitySpawnFailed, "Cannot initialise spawn attributes", strerror(attrError));
-    attrError = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
-    if (!attrError) attrError = posix_spawnattr_setpgroup(&attr, 0);
-    if (attrError) { posix_spawnattr_destroy(&attr); return Failure(Code::CompatibilitySpawnFailed, "Cannot isolate Proton process group", strerror(attrError)); }
-    pid_t pid;
-    int error;
-    {
-        // Publish PID atomically with spawn so Stop cannot miss a just-created child.
-        std::lock_guard<std::mutex> lock(sessionMutex);
-        if (sessionCancelled.load()) { posix_spawnattr_destroy(&attr); return Failure(Code::CompatibilitySpawnFailed, "Compatibility launch cancelled"); }
-        if (sessionPid > 0) { posix_spawnattr_destroy(&attr); return Failure(Code::AlreadyStarted, "Compatibility session already active"); }
-        error = posix_spawn(&pid, loader.c_str(), nullptr, &attr, argv.data(), envp.data());
-        if (!error) { sessionPid = pid; sessionToken = token; }
+    return RunSession(jni, loader, token, env, {{command, true}}, data);
+}
+
+// Proton VEXA: native ARM64 Wine. Nothing here runs in the emulator except the game's own x86 code,
+// which Wine hands to our FEX modules. The environment is made by x11/ProtonVexa.kt.
+Result RunProtonVexa(JNIEnv *jni, const Vexa::Common::Paths &paths,
+                     std::vector<std::string> env, const std::vector<std::string> &args) {
+    namespace fs = std::filesystem;
+    const auto runtime = Value(env, "VEXA_WINE_ROOT");
+    const auto prefix = Value(env, "WINEPREFIX");
+    const auto loader = Value(env, "VEXA_REEXEC");
+    std::error_code ec;
+    const auto wine = fs::canonical(runtime + "/bin/wine", ec).string();
+    if (runtime.empty() || ec || !Vexa::Common::IsReadableFile(runtime + "/bin/wineserver"))
+        return Failure(Code::BadCompatibilityConfig, "The ARM64 Proton is not installed", runtime);
+    if (prefix.empty() || prefix.front() != '/')
+        return Failure(Code::BadCompatibilityConfig, "The ARM64 Proton needs a prefix of its own", prefix);
+    if (!Vexa::Common::IsExecutable(loader))
+        return Failure(Code::BadCompatibilityConfig, "VEXA_REEXEC trampoline unavailable", loader);
+    const auto token = NewToken();
+    if (token.empty()) return Failure(Code::InternalError, "Cannot create compatibility session token");
+    Set(env, "VEXA_COMPAT_SESSION", token);
+    Set(env, "VEXA_ARTIFACTS", paths.artifactDir);
+
+    // Files in app data may not be executed directly; the system's linker loads them instead. Wine's
+    // own starts take the same way through protonvexa/exec_bridge.c.
+    const std::string linker = "/system/bin/linker64", server = runtime + "/bin/wineserver";
+    std::vector<Step> steps;
+    // The prefix belongs to one Wine version: wineboot makes it, and brings it up to date after the
+    // runtime changed.
+    const auto stamp = prefix + "/.vexa-runtime", version = Value(env, "VEXA_WINE_VERSION");
+    std::string installed;
+    std::ifstream(stamp) >> installed;
+    if (installed != version || !Vexa::Common::IsReadableFile(prefix + "/system.reg")) {
+        if (installed.empty()) {
+            // Never finished: Wine cannot complete a half-made Windows directory. Saves are not in it.
+            for (const char *part : {"/system.reg", "/user.reg", "/userdef.reg", "/.update-timestamp", "/drive_c/windows"})
+                fs::remove_all(prefix + part, ec);
+        }
+        steps.push_back({{linker, wine, "wineboot", "--update"}, true});
+        // 32-bit helpers run during the setup already and need the emulator.
+        steps.back().before = [runtime, prefix] { return InstallModules(runtime, prefix, {{"fex", "system32"}}); };
+        steps.push_back({{linker, server, "-w"}, false});
+        steps.back().after = [stamp, version] { std::ofstream(stamp, std::ios::trunc) << version << '\n'; };
     }
-    posix_spawnattr_destroy(&attr);
-    if (error) return Failure(Code::CompatibilitySpawnFailed, "Cannot spawn Proton FEX process", strerror(error));
-    VEXA_LOGI(jni, "PROTON", "Separate Proton session started", Vexa::Log::AddFields({
-        Vexa::Log::F("pid", pid), Vexa::Log::F("guardPid", guardian.guard.pid),
-        Vexa::Log::F("appId", appId), Vexa::Log::F("compatdata", data)}).c_str());
-    int status = 0;
-    pid_t waited;
-    do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
-    const int waitError = errno;
-    {
-        std::lock_guard<std::mutex> lock(sessionMutex);
-        // Reap first, then kill orphaned wineserver/helper processes by session tag.
-        SignalSession(-1, token, SIGKILL);
-        sessionPid = -1; sessionToken.clear();
+    fs::create_directories(prefix + "/drive_c", ec);
+    if (!ec) fs::create_directories(prefix + "/dosdevices", ec);
+    if (ec) return Failure(Code::BadCompatibilityConfig, "Cannot create the Wine prefix", ec.message());
+    // Wine leaves existing drives alone. Its own choice for Z: on Android is not the file system's
+    // root, and the game is started by its Unix path, which Wine cannot use without that drive.
+    for (const auto &[drive, target] : {std::pair{"/dosdevices/c:", "../drive_c"}, std::pair{"/dosdevices/z:", "/"}}) {
+        if (fs::exists(prefix + drive, ec)) continue;
+        fs::remove(prefix + drive, ec);
+        fs::create_directory_symlink(target, prefix + drive, ec);
     }
-    if (waited < 0) return Failure(Code::CompatibilitySpawnFailed, "Cannot wait for Proton process", strerror(waitError));
-    const int exit = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-    if (exit != 0) return Failure(Code::CompatibilityGuestFailed, "Proton session failed", "exit=" + std::to_string(exit));
-    return Result::Success(Phase::Execute);
+    std::vector<std::string> game{linker, wine, paths.executable};
+    game.insert(game.end(), args.begin(), args.end());
+    steps.push_back({game, true});
+    // x86-64 and ARM64 programs share system32; 32-bit ones see syswow64.
+    steps.back().before = [runtime, prefix] {
+        return InstallModules(runtime, prefix, {{"fex", "system32"}, {"dxvk/arm64ec", "system32"}, {"dxvk/i386", "syswow64"}});
+    };
+    // A launcher may end while the game it started goes on.
+    steps.push_back({{linker, server, "-w"}, false});
+    return RunSession(jni, loader, token, env, steps, prefix, paths.artifactDir);
 }
 }
 
@@ -331,7 +461,9 @@ Result LaunchGuest(JNIEnv *env, Vexa::Common::Paths paths,
     auto preflight = RunPreflight(paths);
     if (!preflight.Ok()) return preflight;
     if (format == ExecutableFormat::Pe32 || format == ExecutableFormat::Pe64)
-        return RunProton(env, paths, std::move(environment), arguments);
+        return Value(environment, "VEXA_PROTON_RUNTIME") == "arm64"
+            ? RunProtonVexa(env, paths, std::move(environment), arguments)
+            : RunProton(env, paths, std::move(environment), arguments);
     if (format == ExecutableFormat::Script) {
         // FEX's ELF loader does not parse shebangs. Resolve Linux interpreters
         // explicitly so shell/Python helpers never reach the Android kernel.

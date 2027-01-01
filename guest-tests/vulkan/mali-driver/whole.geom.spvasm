@@ -1,0 +1,43 @@
+; block.geom with the position input declared as an array of vectors and loaded as a whole
+               OpCapability Geometry
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Geometry %main "main" %in_position %out_position %unused
+               OpExecutionMode %main Triangles
+               OpExecutionMode %main Invocations 1
+               OpExecutionMode %main OutputTriangleStrip
+               OpExecutionMode %main OutputVertices 3
+               OpName %in_position "in_position"
+               OpDecorate %in_position BuiltIn Position
+               OpDecorate %out_position BuiltIn Position
+               OpDecorate %unused BuiltIn InvocationId
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+      %float = OpTypeFloat 32
+    %v4float = OpTypeVector %float 4
+       %uint = OpTypeInt 32 0
+     %uint_0 = OpConstant %uint 0
+     %uint_1 = OpConstant %uint 1
+     %uint_2 = OpConstant %uint 2
+     %uint_3 = OpConstant %uint 3
+      %array = OpTypeArray %v4float %uint_3
+   %in_array = OpTypePointer Input %array
+    %in_uint = OpTypePointer Input %uint
+   %out_vec4 = OpTypePointer Output %v4float
+%in_position = OpVariable %in_array Input
+%out_position = OpVariable %out_vec4 Output
+     %unused = OpVariable %in_uint Input
+       %main = OpFunction %void None %fn
+      %label = OpLabel
+        %all = OpLoad %array %in_position
+         %v0 = OpCompositeExtract %v4float %all 0
+               OpStore %out_position %v0
+               OpEmitVertex
+         %v1 = OpCompositeExtract %v4float %all 1
+               OpStore %out_position %v1
+               OpEmitVertex
+         %v2 = OpCompositeExtract %v4float %all 2
+               OpStore %out_position %v2
+               OpEmitVertex
+               OpEndPrimitive
+               OpReturn
+               OpFunctionEnd

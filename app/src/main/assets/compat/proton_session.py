@@ -13,6 +13,25 @@ import sys
 import time
 
 
+def join_steam_client(ipc, timeout=90):
+    """Let the game find VEXA's running Steam client, and wait until it is signed in."""
+    home = Path(os.environ["HOME"]) / ".steam"
+    home.mkdir(parents=True, exist_ok=True)
+    for name in ("steam.pid", "steam.token", "steam.pipe", "registry.vdf", "root", "steam"):
+        link = home / name
+        if link.is_symlink() or link.is_file():
+            link.unlink()
+        if not link.exists():
+            link.symlink_to(Path(os.environ["VEXA_STEAM_HOME"]) / ".steam" / name)
+    ready = Path(ipc) / "ready"
+    end = time.monotonic() + timeout
+    while not ready.exists():
+        if (Path(ipc) / "failed").exists() or time.monotonic() > end:
+            return False
+        time.sleep(0.2)
+    return True
+
+
 def main():
     if len(sys.argv) < 3:
         raise RuntimeError("usage: proton_session.py PROTON_DIRECTORY GAME [ARG ...]")
@@ -78,6 +97,12 @@ def main():
                 "-all,err+all,+loaddll,+process" if prerequisite and
                 os.environ.get("VEXA_EPIC_INSTALLER_TRACE") == "1" else "-all"
             )
+        if ipc := os.environ.get("VEXA_STEAM_IPC"):
+            record("waiting-for-steam")
+            if not join_steam_client(ipc):
+                print("VEXA: the Steam client is not available", file=sys.stderr)
+                record("exited", exit_code=76)
+                return 76
         rc = subprocess.call([sys.executable, str(proton / "proton"), "run", game, *arguments])
         record("waiting-for-wineserver", proton_exit=rc)
         # waitforexitandrun waits BEFORE launching. Explicitly waiting AFTER the

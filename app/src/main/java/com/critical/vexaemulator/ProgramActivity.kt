@@ -185,6 +185,12 @@ private fun ProgramScreen(
     var pad by remember(programId) { mutableStateOf(VexaPrefs.padFor(programId)) }
     var uncapped by remember(programId) { mutableStateOf(VexaPrefs.uncappedFor(programId)) }
     var detailedHud by remember(programId) { mutableStateOf(VexaPrefs.detailedDxvkHudFor(programId)) }
+    var protonVexa by remember(programId) { mutableStateOf(VexaPrefs.protonVexaFor(programId)) }
+    var padKeys by remember(programId) { mutableStateOf(VexaPrefs.padKeysFor(programId)) }
+    val protonVexaInstalled = remember(programId) {
+        com.critical.vexaemulator.x11.ProtonVexa.isInstalled(context) &&
+            !com.critical.vexaemulator.epic.EpicIdentity.validCacheKey(programId)
+    }
     var stretch by remember(programId) { mutableStateOf(VexaPrefs.stretchFor(programId)) }
     var actionHeight by remember { mutableIntStateOf(0) }
     val actionBottom = with(LocalDensity.current) { actionHeight.toDp() } + 16.dp
@@ -237,10 +243,11 @@ private fun ProgramScreen(
                             VexaPrefs.updatePadFor(programId, it)
                         },
                     )
-                    if (platform != "Windows") {
+                    if (platform != "Windows" || protonVexa) {
                         SwitchRow(
                             label = "VSync off",
-                            description = "Frames don't wait for the screen · OpenGL games",
+                            description = if (platform == "Windows") "Frames don't wait for the screen"
+                            else "Frames don't wait for the screen · OpenGL games",
                             checked = uncapped,
                             icon = VexaGlyph.Activity,
                             onCheckedChange = {
@@ -251,8 +258,31 @@ private fun ProgramScreen(
                     }
                     if (platform == "Windows") {
                         SwitchRow(
-                            label = "Detailed performance overlay",
-                            description = "Show DXVK statistics · applies on next launch",
+                            label = "Proton VEXA (ARM64)",
+                            description = if (!protonVexaInstalled) "Not available for this game"
+                            else "Faster, experimental, no Steam features yet · copies your saves once, then keeps its own · applies on next launch",
+                            checked = protonVexa,
+                            icon = VexaGlyph.Cube,
+                            onCheckedChange = {
+                                if (protonVexaInstalled) {
+                                    protonVexa = it
+                                    VexaPrefs.updateProtonVexaFor(programId, it)
+                                }
+                            },
+                        )
+                        if (protonVexa) SwitchRow(
+                            label = "Gamepad as keyboard and mouse",
+                            description = "For games without controller support · applies on next launch",
+                            checked = padKeys,
+                            icon = VexaGlyph.Gamepad,
+                            onCheckedChange = {
+                                padKeys = it
+                                VexaPrefs.updatePadKeysFor(programId, it)
+                            },
+                        )
+                        SwitchRow(
+                            label = "Performance overlay",
+                            description = "FPS, CPU and GPU load in DXVK games · applies on next launch",
                             checked = detailedHud,
                             icon = VexaGlyph.Activity,
                             onCheckedChange = {

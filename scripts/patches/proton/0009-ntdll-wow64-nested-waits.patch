@@ -1,0 +1,51 @@
+ntdll: don't lose alerts of 32-bit waits to nested 64-bit waits.
+
+RtlWaitOnAddress() of the 32-bit and of the 64-bit ntdll sleep on the same alert flag of a Wow64 thread. 32-bit code
+queues itself and then calls NtWaitForAlertByThreadId(). Until it sleeps, the emulator may have to compile code and
+wait for one of its own locks in the 64-bit ntdll. If the 32-bit entry is woken during that time, the 64-bit wait
+consumed the alert and the 32-bit wait never returned: seen on the phone as one thread of eight that stays asleep
+on a free SRW lock, always in the first rounds of a new thread, in about one of 15 runs.
+
+Applies after 0003.
+
+diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
+index ceaf5ba..9dbdd7c 100644
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -894,6 +894,10 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
+     struct futex_queue *queue = get_futex_queue( addr );
+     struct futex_entry entry;
+     NTSTATUS ret;
++#ifdef _WIN64
++    BOOL is_wow64 = !!NtCurrentTeb()->WowTebOffset;
++    LARGE_INTEGER end;
++#endif
+ 
+     TRACE("addr %p cmp %p size %#Ix timeout %s\n", addr, cmp, size, debugstr_timeout( timeout ));
+ 
+@@ -923,6 +927,25 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
+ 
+     spin_unlock( &queue->lock );
+ 
++#ifdef _WIN64
++    /* A Wow64 thread has one alert flag for its 32-bit and its 64-bit code. 32-bit code that has queued itself in
++     * this function may enter 64-bit code, e.g. the emulator, before it sleeps. If that waits for a lock, it can
++     * consume the alert of the 32-bit wait, which would then never return. So sleep until our own entry is woken
++     * up, and leave an alert behind; at worst it causes a spurious wakeup. */
++    if (is_wow64)
++    {
++        if (timeout && timeout->QuadPart < 0)
++        {
++            NtQuerySystemTime( &end );
++            end.QuadPart -= timeout->QuadPart;
++            timeout = &end;
++        }
++        do ret = NtWaitForAlertByThreadId( NULL, timeout );
++        while (ret == STATUS_ALERTED && ReadPointerAcquire( (void **)&entry.addr ));
++        NtAlertThreadByThreadId( ULongToHandle( entry.tid ));
++    }
++    else
++#endif
+     ret = NtWaitForAlertByThreadId( NULL, timeout );
+ 
+     /* We may have already been removed by a call to RtlWakeAddressSingle() or RtlWakeAddressAll(). */

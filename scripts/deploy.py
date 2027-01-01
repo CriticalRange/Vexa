@@ -9,6 +9,7 @@ Nothing on the phone is redone when it is already right, so a repeat takes secon
   proton    GE-Proton, downloaded once and checked by SHA-256
   rootfs    Debian libraries for Wine, both 64 and 32 bit, from the locked packages
   steam     Valve's client libraries that games link to, from Valve's own server
+  arm64     Proton VEXA, the native ARM64 Wine, if this PC has one (see proton_vexa.py)
 
   python scripts/deploy.py                   everything
   python scripts/deploy.py --runtime-only    only changed guest libraries and thunks
@@ -29,6 +30,9 @@ import tarfile
 import time
 import urllib.request
 import zipfile
+
+import proton_vexa
+import steam_client
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = "com.critical.vexaemulator"
@@ -113,7 +117,7 @@ class Phone:
         size = Path(archive).stat().st_size
         # The archive and its contents are on the phone together for a moment.
         free = int(self.shell("df -k /data/local/tmp | tail -1").split()[3]) * 1024
-        if free < size * 5 + (1 << 29):
+        if free < size * (5 if str(archive).endswith("gz") else 2) + (1 << 29):
             raise DeployError(f"the phone has {free >> 20} MB free, which is too little to unpack {Path(archive).name}")
         self.shell(f"mkdir -p {STAGING}")
         try:
@@ -316,7 +320,16 @@ def components():
     # name, identity, directory under files/, prefix inside the archive, archive builder
     return [("proton", digest(proton), f"proton/{proton['name']}", proton["name"] + "/", lambda: proton_archive(proton)),
             ("rootfs", digest(locks, 1), "proton-rootfs", "", lambda: rootfs_archive(None)),
-            ("steam", digest(steam), "steam-linux", "", lambda: steam_archive(steam))]
+            ("steam", digest(steam), "steam-linux", "", lambda: steam_archive(steam)),
+            # Games protected by Steam need the client itself, running beside them.
+            ("steam-client", digest(steam_client.lock(), steam_client.LAYOUT), steam_client.DIRECTORY, "", steam_client_archive)]
+
+
+def steam_client_archive():
+    try:
+        return steam_client.archive(download, CACHE)
+    except OSError as error:
+        raise DeployError(f"steam-client: {error}") from error
 
 
 def listing(name, identity, prefix, build):
@@ -375,6 +388,66 @@ def sync_component(phone, component, check):
     return [f"{name}: {directory}/{item} is missing" for item in gone]
 
 
+def sync_proton_vexa(phone, check):
+    """Bring files/proton-vexa to the state of the Wine tree on this PC, sending only what differs."""
+    try:
+        collected = proton_vexa.collect(download, CACHE)
+    except OSError as error:
+        raise DeployError(f"arm64: {error}") from error
+    if not collected:
+        say("arm64: this PC has no ARM64 Wine, so Proton VEXA was left as it is")
+        return []
+    files, links = collected
+    hashes = proton_vexa.Hashes(CACHE / "proton-vexa-hashes.json")
+    wanted = {name: hashes.of(source) for name, source in files.items()}
+    hashes.save()
+    directory, version = proton_vexa.DIRECTORY, proton_vexa.version(wanted)
+    owned = " ".join(proton_vexa.OWNED)
+
+    def state():
+        out = phone.app(f"mkdir -p {directory}/lib && cd {directory} && for d in {owned} lib/*; do [ -e $d ] || [ -L $d ] || continue; "
+                        "[ $d = lib/wine ] && [ -n \"$seen\" ] && continue; [ $d = lib/wine ] && seen=1; "
+                        "find $d -type f -exec sha256sum {} +; find $d -type l -exec stat -c \"L%N\" {} +; done; true")
+        present, linked = {}, {}
+        for line in out.splitlines():
+            if line.startswith("L"):
+                name, _, target = line[1:].partition(" -> ")
+                linked[name.strip("`'\"")] = target.strip("`'\"")
+            elif len(line) > 66 and line[64] == " ":
+                present[line[66:].strip()] = line[:64]
+        different = [name for name, value in sorted(wanted.items()) if present.get(name) != value]
+        different += [name for name, target in sorted(links.items()) if linked.get(name) != target]
+        # Files of an earlier Wine build would still be loaded.
+        stale = [name for name in (*present, *linked) if name not in wanted and name not in links
+                 and name.startswith(tuple(part + "/" for part in proton_vexa.OWNED))]
+        return different, stale
+
+    different, stale = state()
+    if check:
+        return [f"arm64: {directory}/{name} is missing or old" for name in different]
+    if different or stale:
+        size = sum(len(files[name]) if isinstance(files[name], bytes) else files[name].stat().st_size
+                   for name in different if name in files)
+        say(f"arm64: updating {len(different)} file(s), {size >> 20} MB")
+        phone.shell(f"am force-stop {PKG}")
+        CACHE.mkdir(parents=True, exist_ok=True)
+        phone.app(f"rm -f {directory}/VERSION")
+        gone = [*different, *stale]
+        for start in range(0, len(gone), 200):  # Replaced, not overwritten: see sync_runtime.
+            phone.app(f"cd {directory} && rm -f " + " ".join(f"\"{name}\"" for name in gone[start:start + 200]))
+        if different:
+            archive = CACHE / "proton-vexa-update.tar"
+            proton_vexa.write_archive(archive, different, files, links)
+            phone.extract(archive, directory)
+            archive.unlink()
+        different, stale = state()
+    else:
+        say(f"arm64: up to date ({len(wanted)} files)")
+    if not different:
+        phone.app(f"printf %s {version} > {directory}/VERSION")
+    return [f"arm64: {directory}/{name} could not be updated" for name in different]
+
+
 def configure_wine(phone, check):
     """Settings and links that join the components. An existing choice of the user stays."""
     proton = next(item for item in components() if item[0] == "proton")
@@ -412,6 +485,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apk", type=Path, default=APK)
     parser.add_argument("--runtime-only", action="store_true", help="only push changed guest libraries and thunks")
+    parser.add_argument("--arm64-only", action="store_true", help="only bring Proton VEXA up to date")
     parser.add_argument("--no-windows", action="store_true", help="leave out Proton, its system and the Steam client")
     parser.add_argument("--check", action="store_true", help="report without changing the phone")
     options = parser.parse_args()
@@ -422,6 +496,8 @@ def main():
     problems = []
     if options.runtime_only:
         problems += sync_runtime(phone, options.check, apk_stamp(phone))
+    elif options.arm64_only:
+        problems += sync_proton_vexa(phone, options.check)
     else:
         if not options.apk.is_file():
             raise DeployError(f"{options.apk} does not exist; run gradlew assembleDebug first")
@@ -432,6 +508,7 @@ def main():
                 for component in components():
                     problems += sync_component(phone, component, options.check)
                 problems += configure_wine(phone, options.check)
+                problems += sync_proton_vexa(phone, options.check)
     if problems:
         for problem in problems[:40]:
             say("MISSING  " + problem)

@@ -162,7 +162,7 @@ object GuestInstaller {
         // Install both guest ABIs into loader search directories. LD_PRELOAD uses
         // the soname so Wine's 32-bit children never inherit a 64-bit ELF path.
         for ((arch, multiarch) in listOf("x86_64" to "x86_64-linux-gnu", "i386" to "i386-linux-gnu")) {
-            for (helper in listOf("glxonce", "netif", "netaddr")) {
+            for (helper in listOf("glxonce", "netif", "netaddr", "steam_game")) {
                 val library = File(selected, "usr/lib/$multiarch/libvexa_$helper.so")
                 val bytes = context.assets.open("compat/$helper/$arch/libvexa_$helper.so").use { it.readBytes() }
                 if (!library.isFile || !library.readBytes().contentEquals(bytes)) {
@@ -195,39 +195,19 @@ object GuestInstaller {
         }
     }
 
-    /** Refresh the validated PE32 graphics pair without changing the user's Proton distribution. */
+    /** Every Windows game gets VEXA's DXVK, whatever its API or bitness; see [WindowsGraphics]. */
     @Synchronized
-    fun ensureGameGraphics(context: Context, appId: String, executable: File) {
-        if (appId != "203160" || !executable.name.equals("TombRaider.exe", ignoreCase = true)) return
-        val game = executable.canonicalFile
-        val guests = File(context.filesDir, "guests").canonicalFile
-        require(game.path.startsWith(guests.path + File.separator)) { "Game graphics must remain app-private" }
-        val pe32 = RandomAccessFile(game, "r").use { input ->
-            if (input.length() < 64) return@use false
-            input.seek(60)
-            val offset = Integer.reverseBytes(input.readInt()).toLong() and 0xffffffffL
-            if (offset < 64 || offset > input.length() - 26) return@use false
-            input.seek(offset)
-            input.readInt() == 0x50450000 && java.lang.Short.reverseBytes(input.readShort()).toInt() == 0x14c
-        }
-        if (!pe32) return
-        val directory = game.parentFile ?: return
-        val backup = File(context.filesDir, "compatdata/$appId/graphics-before-vexa").apply { mkdirs() }
-        for (name in listOf("d3d11.dll", "dxgi.dll")) {
-            val target = File(directory, name).canonicalFile
-            require(target.parentFile == directory) { "Graphics DLL must remain beside the game" }
-            val bytes = context.assets.open("compat/dxvk/i386/$name").use { it.readBytes() }
-            if (target.isFile && target.readBytes().contentEquals(bytes)) continue
-            val original = File(backup, name)
-            if (target.isFile && !original.exists()) target.copyTo(original)
-            val temporary = File(directory, ".$name.vexa-tmp")
-            temporary.writeBytes(bytes)
-            Os.rename(temporary.path, target.path)
-            target.setReadable(true, false)
-        }
-        File(directory, ".vexa-dxvk.json").writeBytes(
-            context.assets.open("compat/dxvk/provenance.json").use { it.readBytes() },
+    fun ensureWindowsGraphics(context: Context, proton: File, appId: String, executable: File) {
+        val files = context.filesDir.canonicalFile
+        if (!proton.canonicalPath.startsWith(files.path + File.separator)) return
+        WindowsGraphics.install(
+            proton,
+            assets = { context.assets.list("compat/dxvk/$it").orEmpty().toList() },
+            read = { name -> context.assets.open("compat/dxvk/$name").use { it.readBytes() } },
         )
+        executable.parentFile?.let {
+            WindowsGraphics.restoreGameFolder(it, File(files, "compatdata/$appId/graphics-before-vexa"))
+        }
     }
 
     @Synchronized
