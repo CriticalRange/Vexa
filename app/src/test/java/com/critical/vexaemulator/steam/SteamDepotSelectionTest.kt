@@ -65,6 +65,27 @@ class SteamDepotSelectionTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun linuxScriptLauncherResolvesToItsBinaryAndNeverToALibrary() {
+        val root = java.nio.file.Files.createTempDirectory("vexa-steam-linux").toFile()
+        try {
+            fun elf(name: String, size: Int) = java.io.File(root, name).writeBytes(ByteArray(size).also {
+                byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 2, 1, 1).copyInto(it)
+                it[16] = 3
+                it[18] = 62
+            })
+            elf("deadcells", 100)
+            elf("helper", 200)
+            elf("libSDL2-2.0.so.0", 400)
+            elf("sdl.hdll", 300)
+            java.io.File(root, "deadcells.sh").writeText("#!/bin/bash\n./deadcells\n")
+            assertEquals("deadcells", SteamDepotDownloader.resolveExecutable(root, "deadcells.sh", SteamBuild.Linux))
+            assertEquals("helper", SteamDepotDownloader.resolveExecutable(root, null, SteamBuild.Linux))
+            java.io.File(root, "helper").delete()
+            assertEquals("deadcells", InstalledSteamPrograms.repairedFileName(root, "libSDL2-2.0.so.0", "linux"))
+            assertEquals("Game.exe", InstalledSteamPrograms.repairedFileName(root, "Game.exe", "windows"))
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun linuxNeedsSharedFilesButNotWindowsOrUnownedDlc() {
         val app = node("app", node("common", KeyValue("oslist", "windows,linux")),
             node("depots", depot(1, "linux"), depot(2, ""), depot(3, "windows"), depot(4, "linux", dlc = true), depot(5, "linux", "32")))

@@ -10,10 +10,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,7 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.critical.vexaemulator.steam.CloudChoice
 import com.critical.vexaemulator.steam.CloudConflict
@@ -36,93 +38,79 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// Shown while the launch waits on the Steam Cloud step. The local save and the
-// cloud save diverged; the user picks which side survives this launch.
+// Shown while the launch waits on the Steam Cloud step: these saves changed here
+// and in the cloud since they last agreed. The player picks a side for each.
 @Composable
-fun CloudConflictDialog(conflicts: List<CloudConflict>, onChoice: (CloudChoice, Boolean) -> Unit) {
+fun CloudConflictDialog(conflicts: List<CloudConflict>, onChoice: (Map<String, CloudChoice>) -> Unit) {
     val c = VexaTheme.colors
-    var rememberChoice by remember { mutableStateOf(false) }
-    val newestRemote = conflicts.maxOf { it.remoteTime }
-    val newestLocal = conflicts.maxOf { it.localMtime }
+    // No default: a wrong one picked by a hurried tap would hide somebody's progress.
+    var picked by remember(conflicts) { mutableStateOf(mapOf<String, CloudChoice>()) }
     Box(
         Modifier.fillMaxSize().background(c.bgBase.copy(alpha = 0.85f)),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             Modifier
-                .width(380.dp)
+                .width(520.dp)
+                .padding(vertical = 10.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(c.surface1)
                 .border(1.dp, c.hairline, RoundedCornerShape(18.dp))
-                .padding(22.dp),
+                .padding(18.dp),
         ) {
             Text("STEAM CLOUD", style = OverlineStyle.copy(color = c.textTertiary))
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
-                "Save conflict",
+                "Which save do you want to play?",
                 style = MaterialTheme.typography.headlineSmall.copy(color = c.textPrimary, fontWeight = FontWeight.SemiBold),
             )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Both copies changed. Your pick replaces the other one, which stays in the game's Steam Cloud saves list.",
+                style = MonospaceTypography.labelSmall.copy(color = c.textSecondary),
+            )
             Spacer(Modifier.height(10.dp))
-            Text(
-                "${conflicts.size} file(s) differ. Choose the copy to keep:",
-                style = MonospaceTypography.labelMedium.copy(color = c.textSecondary),
-            )
-            Spacer(Modifier.height(14.dp))
-            ConflictOption(
-                label = "Steam Cloud",
-                time = newestRemote,
-                accent = c.plasma,
-            )
-            Spacer(Modifier.height(8.dp))
-            ConflictOption(
-                label = "This device",
-                time = newestLocal,
-                accent = c.success,
-            )
-            Spacer(Modifier.height(16.dp))
-            Text(
-                "The losing copy is kept under steam/cloud/backup.",
-                style = MonospaceTypography.labelSmall.copy(color = c.textTertiary),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { rememberChoice = !rememberChoice }
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier
-                        .size(16.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(if (rememberChoice) c.plasma else c.surface2)
-                        .border(1.dp, c.borderStrong, RoundedCornerShape(4.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (rememberChoice) {
-                        Text("✓", color = c.onAccent, style = MonospaceTypography.labelSmall)
+            Column(Modifier.heightIn(max = 190.dp).verticalScroll(rememberScrollState())) {
+                conflicts.forEach { save ->
+                    Text(
+                        save.name.substringAfterLast('/'),
+                        style = MaterialTheme.typography.titleSmall.copy(color = c.textPrimary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(Modifier.fillMaxWidth()) {
+                        SaveSide("This device", save.localMtime, save.localSize, picked[save.name] == CloudChoice.Local, Modifier.weight(1f)) {
+                            picked = picked + (save.name to CloudChoice.Local)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        SaveSide("Steam Cloud", save.remoteTime, save.remoteSize, picked[save.name] == CloudChoice.Remote, Modifier.weight(1f)) {
+                            picked = picked + (save.name to CloudChoice.Remote)
+                        }
                     }
+                    Spacer(Modifier.height(10.dp))
                 }
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    "Remember this choice for next time",
-                    style = MonospaceTypography.labelMedium.copy(color = c.textSecondary),
-                )
             }
-            Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth()) {
-                GhostButton(
-                    text = "Keep device save",
-                    onClick = { onChoice(CloudChoice.Local, rememberChoice) },
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(10.dp))
+                if (conflicts.size > 1) {
+                    GhostButton(
+                        text = "All device",
+                        onClick = { picked = conflicts.associate { it.name to CloudChoice.Local } },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    GhostButton(
+                        text = "All cloud",
+                        onClick = { picked = conflicts.associate { it.name to CloudChoice.Remote } },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
                 VexaButton(
-                    text = "Use cloud save",
-                    onClick = { onChoice(CloudChoice.Remote, rememberChoice) },
+                    text = "Play",
+                    onClick = { onChoice(picked) },
+                    enabled = picked.size == conflicts.size,
+                    height = 48.dp,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -131,32 +119,26 @@ fun CloudConflictDialog(conflicts: List<CloudConflict>, onChoice: (CloudChoice, 
 }
 
 @Composable
-private fun ConflictOption(label: String, time: Long, accent: androidx.compose.ui.graphics.Color) {
+private fun SaveSide(label: String, time: Long, size: Long, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val c = VexaTheme.colors
-    val date = if (time > 0) {
-        SimpleDateFormat("d MMM yyyy · HH:mm", Locale.getDefault()).format(Date(time))
-    } else {
-        "unknown"
-    }
-    Row(
-        Modifier
-            .fillMaxWidth()
+    Column(
+        modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(c.surface2)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(if (selected) c.soft(c.plasma) else c.surface2)
+            .border(1.dp, if (selected) c.plasma else c.hairline, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        Box(
-            Modifier
-                .width(10.dp)
-                .height(10.dp)
-                .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(accent),
-        )
-        Spacer(Modifier.width(10.dp))
-        Column {
-            Text(label, style = MaterialTheme.typography.titleSmall.copy(color = c.textPrimary))
-            Text(date, style = MonospaceTypography.labelSmall.copy(color = c.textTertiary))
-        }
+        Text(label, style = MaterialTheme.typography.titleSmall.copy(color = c.textPrimary))
+        Text("${saveDate(time)} · ${saveSize(size)}", style = MonospaceTypography.labelSmall.copy(color = c.textSecondary))
     }
+}
+
+internal fun saveDate(time: Long): String =
+    if (time > 0) SimpleDateFormat("d MMM yyyy HH:mm", Locale.getDefault()).format(Date(time)) else "unknown date"
+
+internal fun saveSize(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${(bytes + 512) / 1024} KB"
+    else -> String.format(Locale.getDefault(), "%.1f MB", bytes / 1048576.0)
 }

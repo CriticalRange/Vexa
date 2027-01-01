@@ -181,8 +181,8 @@ private fun SettingsScreen(
                 )
                 Hairline()
                 SwitchRow(
-                    label = "Uncapped FPS",
-                    description = "Disable vsync pacing in OpenGL guests",
+                    label = "VSync off",
+                    description = "Default for Linux OpenGL games · frames don't wait for the screen",
                     checked = VexaPrefs.uncappedFps,
                     icon = VexaGlyph.Activity,
                     iconTint = SettingsIcon,

@@ -121,18 +121,6 @@ object VexaPrefs {
         sp?.edit { putBoolean("game.$programId.$name", enabled) }
     }
 
-    /** Remembered cloud-conflict answer for one game: "local", "remote", or null. */
-    fun cloudChoice(programId: String): String? =
-        sp?.getString(KEY_CLOUD_CHOICE_PREFIX + programId, null)
-
-    fun updateCloudChoice(programId: String, choice: String?) {
-        sp?.edit {
-            val key = KEY_CLOUD_CHOICE_PREFIX + programId
-            if (choice == null) remove(key) else putString(key, choice)
-        }
-    }
-
-    private const val KEY_CLOUD_CHOICE_PREFIX = "cloud_choice_"
     private const val KEY_THEME = "theme_mode"
     private const val KEY_HAPTICS = "haptics"
     private const val KEY_VULKAN = "vulkan_renderer"

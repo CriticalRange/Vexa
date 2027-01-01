@@ -1,0 +1,49 @@
+"ufs"
+{
+  "maxnumfiles" "10000"
+  "quota" "100000000000"
+  "rootoverrides"
+  {
+    "0"
+    {
+      "addpath" "Klei/"
+      "os" "Windows"
+      "oscompare" "="
+      "root" "WinMyDocuments"
+      "useinstead" "WinMyDocuments"
+    }
+    "1"
+    {
+      "addpath" "Klei/"
+      "os" "MacOS"
+      "oscompare" "="
+      "root" "WinMyDocuments"
+      "useinstead" "MacDocuments"
+    }
+    "2"
+    {
+      "addpath" ".klei/"
+      "os" "Linux"
+      "oscompare" "="
+      "root" "WinMyDocuments"
+      "useinstead" "LinuxHome"
+    }
+  }
+  "savefiles"
+  {
+    "0"
+    {
+      "path" "DoNotStarveTogether/{Steam3AccountID}/CloudSaves"
+      "pattern" "*"
+      "recursive" "1"
+      "root" "WinMyDocuments"
+    }
+    "1"
+    {
+      "path" "DoNotStarveTogetherBetaBranch/{Steam3AccountID}/CloudSaves"
+      "pattern" "*"
+      "recursive" "1"
+      "root" "WinMyDocuments"
+    }
+  }
+}

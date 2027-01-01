@@ -148,7 +148,7 @@ private fun LauncherScreen(resumeGeneration: Int) {
         status.issue?.downloadBuild != null && id.removePrefix("steam-").toIntOrNull() !in library.downloads
     }
     val programs = remember(libraryTick, resumeGeneration, library.games, library.downloads.keys) {
-        GuestCatalog.merged().sortedByDescending { it.preinstalled && !it.userAdded }
+        GuestCatalog.listed(context.filesDir).sortedByDescending { it.preinstalled && !it.userAdded }
     }
     var filter by rememberSaveable { mutableStateOf(LibraryFilter.Local) }
     val layoutColumns = VexaPrefs.libraryColumns

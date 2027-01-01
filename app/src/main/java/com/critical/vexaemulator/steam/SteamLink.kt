@@ -110,6 +110,8 @@ object SteamLink {
     private val accountOnline = AtomicBoolean(false)
     private val guardCode = AtomicReference<CompletableFuture<String>?>(null)
     private val sessionMutex = Mutex()
+    private val linkMutex = Mutex()
+    private val linkEpoch = AtomicInteger(0)
     private val lock = Any()
 
     @Volatile private var appContext: Context? = null
@@ -258,7 +260,8 @@ object SteamLink {
                     username = account.trim()
                     this.password = password
                     persistentSession = true
-                    this.authenticator = authenticator
+                    // Inside apply a bare name would be this object's own, still empty, property.
+                    this.authenticator = this@SteamLink.authenticator
                     deviceFriendlyName = "VEXA"
                     clientOSType = EOSType.WinUnknown
                     guardData = saved?.guardData
@@ -267,7 +270,7 @@ object SteamLink {
                 details.password = null
                 authSession = session as? CredentialsAuthSession
                 VexaLogger.log(LogLevel.INFO, LogCategory.CONFIG, "Steam credentials accepted")
-                val poll = withTimeout(180_000) { awaitAuth(session, gen) } ?: return@launch
+                val poll = withTimeout(300_000) { awaitAuth(session, gen) } ?: return@launch
                 if (generation.get() != gen) return@launch
                 if (poll.refreshToken.isBlank() || poll.accountName.isBlank()) {
                     throw IllegalStateException("Steam did not return a session")
@@ -286,7 +289,9 @@ object SteamLink {
                 SteamSessionStore.save(app, drafted)
                 persisted = drafted
                 _state.value = SteamUiState.SignedIn(drafted.accountName, drafted.steamId, online = false)
-                val steamId = logOnToken(poll.accountName, poll.refreshToken)
+                val steamId = withTimeout(90_000) {
+                    overDrops(gen) { logOnToken(poll.accountName, poll.refreshToken) }
+                }
                 if (generation.get() != gen) return@launch
                 if (steamId != drafted.steamId) {
                     val updated = drafted.copy(steamId = steamId)
@@ -329,6 +334,7 @@ object SteamLink {
         }
         val session = authSession ?: return
         val kind = (_state.value as? SteamUiState.NeedGuard)?.kind ?: GuardKind.Device
+        val gen = generation.get()
         scope.launch {
             try {
                 val type = if (kind == GuardKind.Email) {
@@ -336,7 +342,7 @@ object SteamLink {
                 } else {
                     EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceCode
                 }
-                session.sendSteamGuardCode(trimmed, type).await()
+                withTimeout(60_000) { overDrops(gen) { session.sendSteamGuardCode(trimmed, type).await() } }
             } catch (error: Throwable) {
                 val current = _state.value
                 if (current is SteamUiState.NeedGuard) {
@@ -382,30 +388,74 @@ object SteamLink {
         logOnToken(saved.accountName, saved.refreshToken)
     }
 
-    // JavaSteam delays by pollingInterval.toLong() milliseconds, but Steam's
-    // interval is in seconds. The device-approval poll then runs about once
-    // every 5ms and the CM socket dies. Code entry still uses the library,
-    // because that path polls once.
+    // JavaSteam's own wait polls about once every 5ms (it reads Steam's seconds as
+    // milliseconds) and gives up when the socket drops, so the wait is done here.
     private suspend fun awaitAuth(session: AuthSession, gen: Int): AuthPollResult? {
         val preferred = session.allowedConfirmations.firstOrNull()
             ?: throw AuthenticationException("There are no allowed confirmations")
-        val type = preferred.confirmationType
-        if (type == EAuthSessionGuardType.k_EAuthSessionGuardType_Unknown) {
-            throw AuthenticationException("There are no allowed confirmations")
-        }
-        if (type != EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceConfirmation) {
-            return session.pollingWaitForResult().await()
-        }
-        if (!authenticator.acceptDeviceConfirmation().await()) {
-            return session.pollingWaitForResult().await()
+        when (preferred.confirmationType) {
+            EAuthSessionGuardType.k_EAuthSessionGuardType_None -> Unit
+            EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceConfirmation ->
+                authenticator.acceptDeviceConfirmation().await()
+            EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceCode,
+            EAuthSessionGuardType.k_EAuthSessionGuardType_EmailCode ->
+                enterCode(session as CredentialsAuthSession, preferred.confirmationType, preferred.associatedMessage, gen)
+            else -> return session.pollingWaitForResult().await()
         }
         val intervalMs = (session.pollingInterval * 1000f).toLong().coerceIn(1_000L, 30_000L)
         while (generation.get() == gen) {
-            val result = session.pollAuthSessionStatus().await()
+            val result = overDrops(gen) { session.pollAuthSessionStatus().await() }
             if (result != null) return result
             delay(intervalMs)
         }
         return null
+    }
+
+    private suspend fun enterCode(
+        session: CredentialsAuthSession,
+        type: EAuthSessionGuardType,
+        email: String?,
+        gen: Int,
+    ) {
+        var wrong = false
+        while (true) {
+            val code = if (type == EAuthSessionGuardType.k_EAuthSessionGuardType_EmailCode) {
+                authenticator.getEmailCode(email, wrong)
+            } else {
+                authenticator.getDeviceCode(wrong)
+            }.await()
+            try {
+                overDrops(gen) { session.sendSteamGuardCode(code, type).await() }
+                return
+            } catch (error: Throwable) {
+                val result = (unwrap(error) as? AuthenticationException)?.result
+                if (result != EResult.InvalidLoginAuthCode && result != EResult.TwoFactorCodeMismatch) throw error
+                wrong = true
+            }
+        }
+    }
+
+    // Keeps the same SteamClient, because the running sign-in belongs to it.
+    private suspend fun <T> overDrops(gen: Int, request: suspend () -> T): T {
+        var seen = linkEpoch.get()
+        return retryOverDrops(
+            pauseMs = 1_500,
+            stillWanted = { generation.get() == gen },
+            reconnect = { attempt ->
+                linkMutex.withLock {
+                    val client = steamClient
+                    // The poll and a typed code can both notice the same drop.
+                    if (linkEpoch.get() == seen || client?.isConnected != true) {
+                        android.util.Log.i("VexaSteamLink", "Connection lost during sign-in, reconnecting ($attempt)")
+                        connectClient(attempt)
+                    }
+                }
+            },
+            request = {
+                seen = linkEpoch.get()
+                request()
+            },
+        )
     }
 
     private suspend fun logOnToken(accountName: String, refreshToken: String): String {
@@ -435,27 +485,40 @@ object SteamLink {
         // send into that socket; if it had already died, Steam never answered
         // and the job failed with an empty message.
         replaceClient()
+        connectClient(0)
+    }
+
+    // attempt > 0 resumes a sign-in. Android may be blocking the app's network then, so
+    // such a failure says nothing about the server: walk the list without marking any bad.
+    private suspend fun connectClient(attempt: Int) {
         val client = steamClient ?: error("Steam client is missing")
         val wait = CompletableFuture<Unit>()
         connected = wait
         val server = withContext(Dispatchers.IO) {
             // Mobile/firewall networks commonly permit WSS on 443 while
             // alternate CM ports fail. Keep Steam's order within that group.
-            connectionConfiguration.serverList.getAllEndPoints().firstOrNull {
+            val secure = connectionConfiguration.serverList.getAllEndPoints().filter {
                 it.endpoint.port == 443 &&
-                    `in`.dragonbra.javasteam.networking.steam3.ProtocolTypes.WEB_SOCKET in it.protocolTypes &&
-                    it.endpoint.toString() !in failedCmEndpoints
-            } ?: connectionConfiguration.serverList.getNextServerCandidate(connectionConfiguration.protocolTypes)
-        } ?: error("Steam returned no connection servers")
+                    `in`.dragonbra.javasteam.networking.steam3.ProtocolTypes.WEB_SOCKET in it.protocolTypes
+            }
+            // All of them failing means this phone was offline, not that every server is bad.
+            if (secure.all { it.endpoint.toString() in failedCmEndpoints }) failedCmEndpoints.clear()
+            val usable = secure.filter { it.endpoint.toString() !in failedCmEndpoints }
+            usable.getOrNull(if (attempt > 0) (attempt - 1) % usable.size.coerceAtLeast(1) else 0)
+                ?: connectionConfiguration.serverList.getNextServerCandidate(connectionConfiguration.protocolTypes)
+        } ?: throw SteamConnectionLost("Steam returned no connection servers")
         android.util.Log.i("VexaSteamLink", "Connecting to CM ${server.endpoint.hostString}:${server.endpoint.port} ${server.protocolTypes}")
         try {
             withContext(Dispatchers.IO) { client.connect(server) }
-            withTimeout(20_000) { wait.await() }
+            withTimeout(if (attempt > 0) 10_000 else 20_000) { wait.await() }
+            linkEpoch.incrementAndGet()
         } catch (error: Exception) {
-            failedCmEndpoints.add(server.endpoint.toString())
             withContext(Dispatchers.IO) {
-                connectionConfiguration.serverList.tryMark(server.endpoint, server.protocolTypes,
-                    `in`.dragonbra.javasteam.steam.discovery.ServerQuality.BAD)
+                if (attempt == 0) {
+                    failedCmEndpoints.add(server.endpoint.toString())
+                    connectionConfiguration.serverList.tryMark(server.endpoint, server.protocolTypes,
+                        `in`.dragonbra.javasteam.steam.discovery.ServerQuality.BAD)
+                }
                 client.disconnect()
             }
             throw error
@@ -499,7 +562,7 @@ object SteamLink {
             }
             manager.subscribe(DisconnectedCallback::class.java) { event ->
                 if (token != sessionToken.get() || event.isUserInitiated) return@subscribe
-                val failure = IllegalStateException("Steam connection closed before the request completed")
+                val failure = SteamConnectionLost("Steam connection closed before the request completed")
                 connected.completeExceptionally(failure)
                 loggedOn.completeExceptionally(failure)
                 onConnectionDropped()

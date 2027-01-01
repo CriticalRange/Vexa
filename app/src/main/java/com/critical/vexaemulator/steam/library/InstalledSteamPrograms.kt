@@ -62,23 +62,30 @@ object InstalledSteamPrograms {
                     val relativePath = item.optString("relativePath")
                     val fileName = item.optString("fileName")
                     if (id.isBlank() || appId <= 0 || relativePath.isBlank() || fileName.isBlank()) continue
+                    val os = item.optString("os")
                     add(
                         InstalledSteamProgram(
                             id = id,
                             title = title.ifBlank { "App $appId" },
                             appId = appId,
                             relativePath = relativePath,
-                            fileName = fileName,
+                            fileName = repairedFileName(File(context.filesDir, relativePath), fileName, os),
                             args = item.optJSONArray("args")?.let { args ->
                                 List(args.length()) { args.optString(it) }
                             } ?: emptyList(),
                             workingDirectory = item.optString("workingDirectory"),
-                            os = item.optString("os"),
+                            os = os,
                         ),
                     )
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    /** Older versions could record a library such as libSDL2-2.0.so.0 as the game's executable. */
+    internal fun repairedFileName(root: File, fileName: String, os: String): String {
+        if (os != SteamBuild.Linux.os || SteamDepotDownloader.isLaunchCandidate(File(fileName).name)) return fileName
+        return SteamDepotDownloader.resolveExecutable(root, null, SteamBuild.Linux) ?: fileName
     }
 
     fun upsert(context: Context, program: InstalledSteamProgram) {

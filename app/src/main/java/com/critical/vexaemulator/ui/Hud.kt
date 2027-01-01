@@ -141,6 +141,8 @@ fun QuickPanel(
     onTogglePad: (() -> Unit)? = null,
     stretchOn: Boolean = true,
     onToggleStretch: (() -> Unit)? = null,
+    vsyncOff: Boolean = false,
+    onVsyncOff: ((Boolean) -> Unit)? = null,
     onOpenKeyboard: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -203,6 +205,16 @@ fun QuickPanel(
                 StatTile("err", errors, if (errors == 0) c.success else c.error, Modifier.weight(1f), horizontal = false) {
                     onOpenLogs(setOf(LogLevel.ERROR, LogLevel.FATAL))
                 }
+            }
+            if (onVsyncOff != null) {
+                Spacer(Modifier.height(12.dp))
+                SwitchRow(
+                    label = "VSync off",
+                    description = if (vsyncOff) "Frames don't wait for the screen" else "The game's own setting applies",
+                    checked = vsyncOff,
+                    icon = VexaGlyph.Activity,
+                    onCheckedChange = onVsyncOff,
+                )
             }
             Spacer(Modifier.weight(1f))
             Row(

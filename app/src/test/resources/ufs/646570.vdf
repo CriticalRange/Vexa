@@ -1,0 +1,37 @@
+"ufs"
+{
+  "maxnumfiles" "10000"
+  "quota" "100000000000"
+  "rootoverrides"
+  {
+    "0"
+    {
+      "addpath" "SlayTheSpire.app/Contents/Resources/"
+      "os" "MacOS"
+      "oscompare" "="
+      "root" "gameinstall"
+      "useinstead" "gameinstall"
+    }
+  }
+  "savefiles"
+  {
+    "0"
+    {
+      "path" "preferences"
+      "pattern" "*"
+      "root" "gameinstall"
+    }
+    "2"
+    {
+      "path" "betaPreferences"
+      "pattern" "*"
+      "root" "gameinstall"
+    }
+    "3"
+    {
+      "path" "saves"
+      "pattern" "*"
+      "root" "gameinstall"
+    }
+  }
+}

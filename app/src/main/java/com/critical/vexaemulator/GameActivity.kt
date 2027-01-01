@@ -191,6 +191,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         sendUnregister()
         sendStopRuntime()
         releaseProton()
+        uploadCloudSaves()
 
         if (runtimeBound) {
             runCatching {
@@ -312,7 +313,16 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         steamSignInJob?.cancel()
     }
     private var cloudConflict by mutableStateOf<List<com.critical.vexaemulator.steam.CloudConflict>?>(null)
-    private var cloudChoice = kotlinx.coroutines.CompletableDeferred<com.critical.vexaemulator.steam.CloudChoice>()
+    private var cloudChoice = kotlinx.coroutines.CompletableDeferred<Map<String, com.critical.vexaemulator.steam.CloudChoice>>()
+
+    // Set once the game is about to start: from then on its saves may change.
+    private var cloudGame: com.critical.vexaemulator.steam.CloudGame? = null
+
+    private fun uploadCloudSaves() {
+        val game = cloudGame ?: return
+        cloudGame = null
+        com.critical.vexaemulator.steam.CloudUploadService.start(this, game)
+    }
     private val bootStep: Int
         get() = listOfNotNull(
             bootInstalled,
@@ -345,6 +355,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         guestRootfs = request.rootfsPath
         if (!publishGuestWindowSize(request.rootfsPath, surfaceWidth, surfaceHeight)) return false
         publishFitMode(request.rootfsPath)
+        publishVsync(request.rootfsPath)
         bootPublished = true
         runtimeStarted = true
         sendSurfaceCreated(surface)
@@ -364,6 +375,16 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             val dir = java.io.File(rootfs, "tmp")
             dir.mkdirs()
             java.io.File(dir, "vexa-fit").writeText(if (VexaPrefs.stretchFor(intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty())) "stretch\n" else "aspect\n")
+        }
+    }
+
+    // Read by Vexa_GetVsyncOff before each present, so a change works at once.
+    private fun publishVsync(rootfs: String) {
+        runCatching {
+            val dir = java.io.File(rootfs, "tmp")
+            dir.mkdirs()
+            val off = VexaPrefs.uncappedFor(intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty())
+            java.io.File(dir, "vexa-vsync").writeText(if (off) "off\n" else "game\n")
         }
     }
 
@@ -875,16 +896,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     cloudDetail = cloudDetail,
                     onSkipSteam = if (steamSkipVisible) ::skipSteamSignIn else null,
                     cloudConflict = cloudConflict,
-                    onCloudChoice = { picked, remember ->
-                        if (remember) {
-                            program?.id?.let {
-                                VexaPrefs.updateCloudChoice(
-                                    it,
-                                    if (picked == com.critical.vexaemulator.steam.CloudChoice.Remote)
-                                        "remote" else "local",
-                                )
-                            }
-                        }
+                    onCloudChoice = { picked ->
                         cloudChoice.complete(picked)
                         cloudConflict = null
                     },
@@ -898,6 +910,10 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                         VexaPrefs.updateStretchFor(id, next)
                         VexaPrefs.updateStretchFullscreen(next)
                         guestRootfs?.let { publishFitMode(it) }
+                    },
+                    onVsyncOff = { off ->
+                        VexaPrefs.updateUncappedFor(intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty(), off)
+                        guestRootfs?.let { publishVsync(it) }
                     },
                     hideFilters = hideFilters,
                     onHideFilters = { hideFilters = !hideFilters },
@@ -1326,10 +1342,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 return@launch
             }.let { request ->
                 val extra = intent.getStringArrayExtra(EXTRA_EXTRA_ENV)?.toList().orEmpty()
-                val prefEnv =
-                    if (VexaPrefs.uncappedFor(program.id)) listOf("VEXA_GLX_SWAP_INTERVAL=0") else emptyList()
-                val merged = request.launchEnv + prefEnv + extra
-                request.copy(launchEnv = merged)
+                request.copy(launchEnv = request.launchEnv + extra)
             }
             if (ProtonLaunch.isWindowsExecutable(request)) {
                 startWindowsGuest(request)
@@ -1341,31 +1354,18 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 val home = request.launchEnv.firstOrNull { it.startsWith("HOME=") }
                     ?.substringAfter("=")?.let(::JFile)
                     ?: JFile(request.workingDirectory)
+                val game = com.critical.vexaemulator.steam.CloudGame(
+                    cloudAppId, home, com.critical.vexaemulator.guest.CustomGuestStore.guestDir(this@GameActivity, program.id))
                 val result = com.critical.vexaemulator.steam.SteamCloudSync.pull(
-                    this@GameActivity, cloudAppId, home, JFile(request.workingDirectory),
+                    this@GameActivity, game,
                     onProgress = { cloudDetail = it },
                     onConflict = { conflicts ->
-                        when (val remembered = VexaPrefs.cloudChoice(program.id)) {
-                            "remote" -> {
-                                cloudDetail = "using the remembered cloud save"
-                                com.critical.vexaemulator.steam.CloudChoice.Remote
-                            }
-                            "local" -> {
-                                cloudDetail = "keeping the remembered device save"
-                                com.critical.vexaemulator.steam.CloudChoice.Local
-                            }
-                            else -> {
-                                cloudDetail = "save conflict, waiting for choice"
-                                cloudConflict = conflicts
-                                val picked = cloudChoice.await()
-                                cloudConflict = null
-                                cloudDetail = if (picked == com.critical.vexaemulator.steam.CloudChoice.Remote)
-                                    "using the cloud save" else "keeping the device save"
-                                picked
-                            }
-                        }
+                        cloudDetail = "save conflict, waiting for choice"
+                        cloudConflict = conflicts
+                        cloudChoice.await().also { cloudConflict = null }
                     },
                 )
+                if (!isExiting) cloudGame = game
                 cloudDetail = result.summary()
             }
             bootCloudDone = true
@@ -1494,6 +1494,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
             runtimeBound = false
         }
+        if (isFinishing) uploadCloudSaves()
         super.onDestroy()
     }
 
@@ -1646,7 +1647,7 @@ private fun GameScreen(
     cloudDetail: String?,
     onSkipSteam: (() -> Unit)?,
     cloudConflict: List<com.critical.vexaemulator.steam.CloudConflict>?,
-    onCloudChoice: (com.critical.vexaemulator.steam.CloudChoice, Boolean) -> Unit,
+    onCloudChoice: (Map<String, com.critical.vexaemulator.steam.CloudChoice>) -> Unit,
     surfaceSize: String?,
     showLoading: Boolean,
     showDebugMenu: Boolean,
@@ -1656,6 +1657,7 @@ private fun GameScreen(
     onBack: () -> Unit,
     onOverlayChange: (drawerOpen: Boolean, keyboardOpen: Boolean) -> Unit,
     onToggleStretch: () -> Unit,
+    onVsyncOff: (Boolean) -> Unit,
     pad: GuestPadState,
     onTypeChar: (Char) -> Unit,
     onTypeKey: (Int) -> Unit,
@@ -1670,6 +1672,7 @@ private fun GameScreen(
     val drawer = remember { Animatable(0f) }
     var debugLevels by remember { mutableStateOf(setOf<LogLevel>()) }
     var keyboardOpen by remember { mutableStateOf(false) }
+    var vsyncOff by remember(program?.id) { mutableStateOf(VexaPrefs.uncappedFor(program?.id.orEmpty())) }
     val openDebug: (Set<LogLevel>) -> Unit = { levels ->
         scope.launch { drawer.snapTo(0f) }
         debugLevels = levels
@@ -1743,6 +1746,12 @@ private fun GameScreen(
                         },
                         stretchOn = VexaPrefs.stretchFor(program?.id.orEmpty()),
                         onToggleStretch = onToggleStretch,
+                        vsyncOff = vsyncOff,
+                        // Windows games present through the X11 bridge, which has no such switch.
+                        onVsyncOff = if (proton) null else { off ->
+                            vsyncOff = off
+                            onVsyncOff(off)
+                        },
                         onOpenKeyboard = {
                             settle(false)
                             keyboardOpen = true
@@ -1831,6 +1840,8 @@ private fun QuickPanelWithLogs(
     onTogglePad: () -> Unit,
     stretchOn: Boolean,
     onToggleStretch: () -> Unit,
+    vsyncOff: Boolean,
+    onVsyncOff: ((Boolean) -> Unit)?,
     onOpenKeyboard: () -> Unit,
 ) {
     val entries by LogStore.entries.collectAsState()
@@ -1847,6 +1858,8 @@ private fun QuickPanelWithLogs(
         onTogglePad = onTogglePad,
         stretchOn = stretchOn,
         onToggleStretch = onToggleStretch,
+        vsyncOff = vsyncOff,
+        onVsyncOff = onVsyncOff,
         onOpenKeyboard = onOpenKeyboard,
     )
 }

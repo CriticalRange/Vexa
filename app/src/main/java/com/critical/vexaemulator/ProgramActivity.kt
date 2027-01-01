@@ -237,16 +237,18 @@ private fun ProgramScreen(
                             VexaPrefs.updatePadFor(programId, it)
                         },
                     )
-                    SwitchRow(
-                        label = "Uncapped FPS",
-                        description = "Disable vsync pacing for this game",
-                        checked = uncapped,
-                        icon = VexaGlyph.Activity,
-                        onCheckedChange = {
-                            uncapped = it
-                            VexaPrefs.updateUncappedFor(programId, it)
-                        },
-                    )
+                    if (platform != "Windows") {
+                        SwitchRow(
+                            label = "VSync off",
+                            description = "Frames don't wait for the screen · OpenGL games",
+                            checked = uncapped,
+                            icon = VexaGlyph.Activity,
+                            onCheckedChange = {
+                                uncapped = it
+                                VexaPrefs.updateUncappedFor(programId, it)
+                            },
+                        )
+                    }
                     if (platform == "Windows") {
                         SwitchRow(
                             label = "Detailed performance overlay",
@@ -258,6 +260,18 @@ private fun ProgramScreen(
                                 VexaPrefs.updateDetailedDxvkHudFor(programId, it)
                             },
                         )
+                    }
+                    if (appId != null && platform != "Windows" && canStart) {
+                        com.critical.vexaemulator.ui.SettingRow(
+                            label = "Steam Cloud saves",
+                            description = if (sessionActive) "Close the game to choose a save"
+                            else "See the saves here and in the cloud, and choose one",
+                            icon = VexaGlyph.Cube,
+                            onClick = if (sessionActive) null else {
+                                { context.startActivity(Intent(context, CloudSavesActivity::class.java)
+                                    .putExtra(CloudSavesActivity.EXTRA_APP_ID, appId)) }
+                            },
+                        ) { VexaIcon(VexaGlyph.ChevronRight, tint = c.textSecondary, size = 16.dp) }
                     }
                     SwitchRow(
                         label = "Stretch to screen",

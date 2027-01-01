@@ -1,0 +1,17 @@
+"ufs"
+{
+  "hidecloudui" "0"
+  "ignoreexternalfiles" "0"
+  "maxnumfiles" "1000"
+  "quota" "1073741824"
+  "savefiles"
+  {
+    "1"
+    {
+      "path" "portal2/SAVE/{64BitSteamID}"
+      "pattern" "*.sav"
+      "root" "gameinstall"
+      "siblings" "tga"
+    }
+  }
+}

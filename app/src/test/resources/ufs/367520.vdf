@@ -1,0 +1,47 @@
+"ufs"
+{
+  "maxnumfiles" "16"
+  "quota" "10000000"
+  "rootoverrides"
+  {
+    "0"
+    {
+      "os" "MacOS"
+      "oscompare" "="
+      "pathtransforms"
+      {
+        "0"
+        {
+          "find" "Team Cherry/Hollow Knight"
+          "replace" "/Library/Application Support/unity.Team Cherry.Hollow Knight"
+        }
+      }
+      "root" "WinAppDataLocalLow"
+      "useinstead" "MacHome"
+    }
+    "1"
+    {
+      "os" "Linux"
+      "oscompare" "="
+      "pathtransforms"
+      {
+        "0"
+        {
+          "find" "Team Cherry/Hollow Knight"
+          "replace" ".config/unity3d/Team Cherry/Hollow Knight"
+        }
+      }
+      "root" "WinAppDataLocalLow"
+      "useinstead" "LinuxHome"
+    }
+  }
+  "savefiles"
+  {
+    "0"
+    {
+      "path" "Team Cherry/Hollow Knight"
+      "pattern" "*.dat"
+      "root" "WinAppDataLocalLow"
+    }
+  }
+}

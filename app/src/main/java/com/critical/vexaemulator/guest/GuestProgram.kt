@@ -1,5 +1,7 @@
 package com.critical.vexaemulator.guest
 
+import java.io.File
+
 data class GuestProgram(
     val id: String,
     val title: String,
@@ -292,6 +294,12 @@ object GuestCatalog {
     fun merged(): List<GuestProgram> {
         val extra = userPrograms.filter { added -> programs.none { it.id == added.id } }
         return programs + extra
+    }
+
+    /** Built-in game entries describe files copied in by hand, so list one only when its files are there. */
+    fun listed(filesDir: File): List<GuestProgram> = merged().filter {
+        !it.preinstalled || it.userAdded || programs.none { builtIn -> builtIn.id == it.id } ||
+            File(filesDir, "guests/${it.id}/${it.fileName}").isFile
     }
 
     fun envSuggestions(): List<String> =

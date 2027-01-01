@@ -42,6 +42,18 @@
             android:theme="@style/Theme.VexaEmulator" />
         <activity android:name=".EpicActivity" android:exported="false"
             android:theme="@style/Theme.VexaEmulator" />
+        <activity android:name=".CloudSavesActivity" android:exported="false"
+            android:theme="@style/Theme.VexaEmulator" />
+        <service android:name=".steam.CloudUploadService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Upload of the player's saves after a game was closed" />
+        </service>
+        <service android:name=".steam.library.SteamTransferService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-requested Steam game download and verification" />
+        </service>
         <service android:name=".epic.EpicTransferService" android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

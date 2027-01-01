@@ -1,0 +1,33 @@
+"ufs"
+{
+  "maxnumfiles" "1000"
+  "quota" "1000000000"
+  "rootoverrides"
+  {
+    "1"
+    {
+      "addpath" "Celeste"
+      "os" "Linux"
+      "oscompare" "="
+      "root" "gameinstall"
+      "useinstead" "LinuxXdgDataHome"
+    }
+    "2"
+    {
+      "addpath" "Celeste"
+      "os" "MacOS"
+      "oscompare" "="
+      "root" "gameinstall"
+      "useinstead" "MacAppSupport"
+    }
+  }
+  "savefiles"
+  {
+    "0"
+    {
+      "path" "Saves"
+      "pattern" "*.celeste"
+      "root" "gameinstall"
+    }
+  }
+}

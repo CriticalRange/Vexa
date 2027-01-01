@@ -1,0 +1,79 @@
+"ufs"
+{
+  "maxnumfiles" "10000"
+  "quota" "10000000000"
+  "rootoverrides"
+  {
+    "0"
+    {
+      "os" "MacOS"
+      "oscompare" "="
+      "pathtransforms"
+      {
+        "0"
+        {
+          "find" "Ludeon Studios/RimWorld by Ludeon Studios"
+          "replace" "RimWorld"
+        }
+      }
+      "root" "WinAppDataLocalLow"
+      "useinstead" "MacAppSupport"
+    }
+    "1"
+    {
+      "os" "Linux"
+      "oscompare" "="
+      "pathtransforms"
+      {
+        "0"
+        {
+          "find" "Ludeon Studios/RimWorld by Ludeon Studios"
+          "replace" ".config/unity3d/Ludeon Studios/RimWorld by Ludeon Studios"
+        }
+      }
+      "root" "WinAppDataLocalLow"
+      "useinstead" "LinuxHome"
+    }
+  }
+  "savefiles"
+  {
+    "4"
+    {
+      "path" "Ludeon Studios/RimWorld by Ludeon Studios"
+      "pattern" "*.rws"
+      "recursive" "1"
+      "root" "WinAppDataLocalLow"
+    }
+    "5"
+    {
+      "path" "Ludeon Studios/RimWorld by Ludeon Studios"
+      "pattern" "*.rsc"
+      "recursive" "1"
+      "root" "WinAppDataLocalLow"
+    }
+    "6"
+    {
+      "path" "Ludeon Studios/RimWorld by Ludeon Studios"
+      "pattern" "*.rid"
+      "root" "WinAppDataLocalLow"
+    }
+    "7"
+    {
+      "path" "Ludeon Studios/RimWorld by Ludeon Studios"
+      "pattern" "*.xtp"
+      "root" "WinAppDataLocalLow"
+    }
+    "8"
+    {
+      "path" "Ludeon Studios/RimWorld by Ludeon Studios"
+      "pattern" "*.xgm"
+      "root" "WinAppDataLocalLow"
+    }
+    "9"
+    {
+      "path" "Ludeon Studios/RimWorld by Ludeon Studios"
+      "pattern" "*.rml"
+      "root" "WinAppDataLocalLow"
+    }
+  }
+}

@@ -4,7 +4,10 @@ import com.critical.vexaemulator.state.GameStatuses
 import com.critical.vexaemulator.state.GamePhase
 import com.critical.vexaemulator.state.GameIssue
 import android.content.Context
+import com.critical.vexaemulator.steam.SteamConnectionLost
 import com.critical.vexaemulator.steam.SteamLink
+import com.critical.vexaemulator.steam.SteamSessionStore
+import com.critical.vexaemulator.steam.resumeDownload
 import com.critical.vexaemulator.steam.SteamUiState
 import `in`.dragonbra.javasteam.enums.EResult
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPlayerSteamclient.CPlayer_GetOwnedGames_Request
@@ -362,14 +365,27 @@ object SteamLibrary {
                     control.awaitRunning()
                     GameStatuses.set(id, GamePhase.Downloading)
                     _state.update { it.copy(downloads = it.downloads + (appId to DepotProgress(-1f, "Connecting..."))) }
+                    // Switching between Wi-Fi and mobile data, or leaving the app, cuts the
+                    // connection. That is not the end of the download: reconnect and go on.
+                    resumeDownload(
+                        fetchedBytes = { control.fetchedBytes.get() },
+                        onInterrupted = {
+                            Log.w("VexaSteamLibrary", "Download connection lost app=$appId, resuming")
+                            _state.update { it.copy(downloads = it.downloads + (appId to DepotProgress(-1f, "Reconnecting...", paused = control.isPaused))) }
+                        },
+                    ) {
                     withTimeout(45_000) { SteamLink.ensureOnline(app) }
-                    val client = SteamLink.connectedClient() ?: error("Steam is offline. Reconnect and try again.")
+                    val client = SteamLink.connectedClient() ?: run {
+                        check(SteamSessionStore.load(app) != null) { "Signed out of Steam. Sign in, then retry." }
+                        throw SteamConnectionLost("Steam is offline. Reconnect and try again.")
+                    }
                     check(client.steamID?.convertToUInt64() == accountId) { "Steam account changed. Start the download again." }
                     _state.update { it.copy(downloads = it.downloads + (appId to DepotProgress(-1f, "Checking download licenses..."))) }
                     val allowedDepots = loadDepotEntitlements()
                     SteamDepotDownloader.download(app, client, appId, title, info, allowedDepots, build, control) { progress ->
                         GameStatuses.set(id, if (control.isPaused) GamePhase.Paused else GamePhase.Downloading)
                         _state.update { it.copy(downloads = it.downloads + (appId to progress.copy(paused = control.isPaused))) }
+                    }
                     }
                     catalogMutex.withLock {
                         fun markInstalled(games: List<OnlineGame>) = games.map {
@@ -402,6 +418,7 @@ object SteamLibrary {
         }
         downloads[appId] = job
         job.start()
+        SteamTransferService.start(app)
     }
     suspend fun retryInstall(context: Context, appId: Int, build: SteamBuild) {
         // Refresh the currently selected catalog, rather than changing All to Owned
@@ -430,7 +447,7 @@ object SteamLibrary {
         val packages = SteamLink.licenses().groupBy { it.packageID }.mapNotNull { (id, licenses) ->
             if (id <= 0) null else PICSRequest(id, licenses.firstOrNull { it.accessToken != 0L }?.accessToken ?: 0L)
         }
-        check(packages.isNotEmpty()) { "Steam licenses are not ready. Try again shortly." }
+        if (packages.isEmpty()) throw SteamConnectionLost("Steam licenses are not ready. Try again shortly.")
         return packages.chunked(100).flatMap { chunk ->
             fetchPackageInfo(chunk).values.flatMap { it["depotids"].children }
                 .mapNotNull { it.asString()?.toIntOrNull() }.filter { it > 0 }
@@ -592,6 +609,11 @@ object SteamLibrary {
         if (appIds.isEmpty()) return emptyMap()
         return fetchProducts(appIds.map { PICSRequest(it) }, emptyList()).first
     }
+
+    /** The "ufs" section: which folders and files a game keeps in Steam Cloud. Empty when it names none. */
+    suspend fun cloudSettings(appId: Int): KeyValue =
+        fetchAppInfo(listOf(appId))[appId]?.get("ufs")?.takeIf { it !== KeyValue.INVALID } ?: KeyValue("ufs")
+
     private suspend fun fetchPackageInfo(packages: List<PICSRequest>): Map<Int, KeyValue> {
         if (packages.isEmpty()) return emptyMap()
         return fetchProducts(emptyList(), packages).second
@@ -600,7 +622,7 @@ object SteamLibrary {
         apps: List<PICSRequest>,
         packages: List<PICSRequest>,
     ): Pair<Map<Int, KeyValue>, Map<Int, KeyValue>> {
-        val client = SteamLink.connectedClient() ?: error("Steam is not connected")
+        val client = SteamLink.connectedClient() ?: throw SteamConnectionLost("Steam is not connected")
         val handler = client.getHandler(SteamApps::class.java) ?: error("Steam apps handler missing")
         val result = withTimeout(45_000) {
             handler.picsGetProductInfo(apps, packages, false).toFuture().await()

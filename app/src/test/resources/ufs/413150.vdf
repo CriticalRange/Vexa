@@ -1,0 +1,48 @@
+"ufs"
+{
+  "maxnumfiles" "1000"
+  "quota" "1000000000"
+  "rootoverrides"
+  {
+    "0"
+    {
+      "os" "MacOS"
+      "oscompare" "="
+      "pathtransforms"
+      {
+        "0"
+        {
+          "find" "StardewValley/Saves"
+          "replace" ".config/StardewValley/Saves"
+        }
+      }
+      "root" "WinAppDataRoaming"
+      "useinstead" "MacHome"
+    }
+    "1"
+    {
+      "os" "Linux"
+      "oscompare" "="
+      "pathtransforms"
+      {
+        "0"
+        {
+          "find" "StardewValley/Saves"
+          "replace" ".config/StardewValley/Saves"
+        }
+      }
+      "root" "WinAppDataRoaming"
+      "useinstead" "LinuxHome"
+    }
+  }
+  "savefiles"
+  {
+    "0"
+    {
+      "path" "StardewValley/Saves"
+      "pattern" "*"
+      "recursive" "1"
+      "root" "WinAppDataRoaming"
+    }
+  }
+}

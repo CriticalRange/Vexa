@@ -24,15 +24,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import com.critical.vexaemulator.runtime.GuestExecutableFormat
+import com.critical.vexaemulator.steam.SteamConnectionLost
+import com.critical.vexaemulator.steam.isConnectionLoss
 import com.critical.vexaemulator.runtime.GuestExecutableFormats
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 enum class SteamBuild(val os: String, val title: String) {
     Linux("linux", "Linux"),
@@ -61,6 +66,8 @@ internal class DownloadControl {
     @Volatile var isCancelled: Boolean = false
         private set
     fun cancel() { isCancelled = true }
+    /** Bytes really downloaded, across reconnects; chunks reused from disk do not count. */
+    val fetchedBytes = AtomicLong()
     private val paused = MutableStateFlow(false)
     val isPaused: Boolean get() = paused.value
     fun toggle(): Boolean {
@@ -97,6 +104,8 @@ internal class DownloadProgressTracker(private val total: Long, private val repo
         ))
     }
 }
+    private const val parallelFetches = 24
+
 // Mirrors GameNative's JavaSteam path: depot key, manifest request code, CDN manifest, chunks.
 // GameNative then hands bytes to libgndownload. VEXA writes the chunks itself and does not load that library.
 object SteamDepotDownloader {
@@ -225,12 +234,22 @@ object SteamDepotDownloader {
         if (servers.isEmpty()) error("Steam returned no content servers")
         android.util.Log.i("VexaSteamLibrary", "CDN cell=${client.cellID} servers=" +
             servers.joinToString { "${it.host}:${it.port} cell=${it.cellId} load=${it.weightedLoad}" })
-        val cdn = Client(client)
+        // JavaSteam's shared client opens at most five requests per host, over one HTTP/2
+        // connection. Separate HTTP/1.1 connections are what fills a fast line.
+        val transport = client.configuration.httpClient.newBuilder()
+            .dispatcher(okhttp3.Dispatcher().apply { maxRequests = parallelFetches; maxRequestsPerHost = parallelFetches })
+            .connectionPool(okhttp3.ConnectionPool(parallelFetches, 30, java.util.concurrent.TimeUnit.SECONDS))
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .build()
+        val cdn = Client(SteamClient(`in`.dragonbra.javasteam.steam.steamclient.configuration.SteamConfiguration.create {
+            it.withHttpClient(transport)
+        }))
         val tokens = TokenCache(servers)
-        run {
-            // Steam's own client keeps two dozen chunk fetches in flight; 6
-            // connections cannot saturate a fast link.
-            val chunkGate = Semaphore(16)
+        try {
+            // Steam's own client keeps two dozen chunk fetches in flight.
+            val chunkGate = Semaphore(parallelFetches)
+            // Each chunk in work holds up to three 1 MiB buffers, so this bounds the memory.
+            val workGate = Semaphore(parallelFetches + 8)
             val fileGate = Semaphore(8)
             var totalBytes = 0L
             val manifests = depots.map { depot ->
@@ -295,12 +314,14 @@ object SteamDepotDownloader {
                     RandomAccessFile(dest, "rw").use { output ->
                         val next = AtomicInteger(0)
                         coroutineScope {
-                            List(minOf(6, file.chunks.size)) {
+                            // Many games are one huge archive, so a single file must be able to use every slot.
+                            List(minOf(parallelFetches + 8, file.chunks.size)) {
                                 async {
                                   while (true) {
                                     control.awaitRunning()
                                     val index = next.getAndIncrement()
                                     if (index >= file.chunks.size) break
+                                    workGate.withPermit {
                                     val chunk = file.chunks[index]
                                     require(chunk.compressedLength in 1..(32 * 1024 * 1024)) { "Unexpected compressed chunk size" }
                                     val size = chunk.uncompressedLength
@@ -315,7 +336,7 @@ object SteamDepotDownloader {
                                     }
                                     if (reusable) {
                                         tracker.addCompleted(size.toLong())
-                                        continue
+                                        return@withPermit
                                     }
                                     // The permit covers the HTTP fetch only; decrypt/decompress is
                                     // CPU work and must not hold a network slot.
@@ -326,8 +347,9 @@ object SteamDepotDownloader {
                                             cdn, depot.depotId, chunk, encrypted, servers, content, depot.ownerAppId, this, tokens, index,
                                         )
                                     }
-                                    if (!fetched) error("Could not download a chunk of $relative; check the connection and retry")
+                                    if (!fetched) throw SteamConnectionLost("Could not download a chunk of $relative; check the connection and retry")
                                     tracker.addNetwork(encrypted.size.toLong())
+                                    control.fetchedBytes.addAndGet(encrypted.size.toLong())
                                     control.awaitRunning()
                                     val buffer = ByteArray(size)
                                     val written = `in`.dragonbra.javasteam.steam.cdn.DepotChunk.process(chunk, encrypted, buffer, key)
@@ -337,6 +359,7 @@ object SteamDepotDownloader {
                                         output.write(buffer, 0, written)
                                     }
                                     tracker.addCompleted(written.toLong())
+                                    }
                                   }
                                 }
                             }.awaitAll()
@@ -351,10 +374,10 @@ object SteamDepotDownloader {
             } finally {
                 progressJob.cancel()
             }
+        } finally {
+            // close() also shuts down the dispatcher and pool, which belong to this download only.
+            runCatching { cdn.close() }
         }
-        // JavaSteam 1.8 Client.close() shuts down the Steam configuration's
-        // shared OkHttp dispatcher/pool. Only suspend APIs are used here;
-        // leave ownership of the shared transport with SteamLink.
         val preferred = launchExecutable(app, build.os)
         val launch = launchEntry(app, build.os)
         val fileName = resolveExecutable(root, preferred, build)
@@ -470,9 +493,8 @@ object SteamDepotDownloader {
                     }
                     if (manifest != null) return manifest
                     failures.merge("timeout", 1, Int::plus)
-                } catch (error: CancellationException) {
-                    throw error
                 } catch (error: Exception) {
+                    currentCoroutineContext().ensureActive()
                     val status = (error as? SteamKitWebRequestException)?.statusCode ?: 0
                     val label = if (status > 0) "HTTP $status" else error.javaClass.simpleName
                     failures.merge(label, 1, Int::plus)
@@ -486,7 +508,10 @@ object SteamDepotDownloader {
             }
         }
         val summary = failures.entries.joinToString(", ") { "${it.key}: ${it.value}" }
-        error("Depot ${depot.depotId} manifest download failed ($summary)")
+        val message = "Depot ${depot.depotId} manifest download failed ($summary)"
+        // No HTTP answer from any server means the network is gone; otherwise Steam refused.
+        if (failures.keys.none { it.startsWith("HTTP") }) throw SteamConnectionLost(message)
+        error(message)
     }
     private suspend fun downloadChunk(
         cdn: Client,
@@ -503,19 +528,30 @@ object SteamDepotDownloader {
         // Like DepotDownloader, reuse a healthy CDN and move only on failure.
         // A broken host is retired for all workers, not retried for every chunk.
         for (attempt in servers.indices) {
-            val server = tokens.servers.current()
-            val fetched = try { withTimeoutOrNull(20_000) {
-                val token = tokens.get(content, depotId, appId, server, scope)
-                val received = cdn.downloadDepotChunk(depotId, chunk, server, destination, null, null, token)
-                received == destination.size
-            } == true } catch (error: CancellationException) { throw error } catch (error: Exception) {
-                val status = (error as? SteamKitWebRequestException)?.statusCode ?: 0
-                if (status == 401 || status == 403) tokens.invalidate(depotId, appId, server)
-                android.util.Log.w("VexaSteamLibrary", "Chunk depot $depotId host=${server.host}: ${if (status > 0) "HTTP $status" else error.javaClass.simpleName}")
-                false
+            val server = tokens.servers.take()
+            val started = System.nanoTime()
+            var settled = false
+            try {
+                val fetched = try { withTimeoutOrNull(20_000) {
+                    val token = tokens.get(content, depotId, appId, server, scope)
+                    val received = cdn.downloadDepotChunk(depotId, chunk, server, destination, null, null, token)
+                    received == destination.size
+                } == true } catch (error: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    val status = (error as? SteamKitWebRequestException)?.statusCode ?: 0
+                    if (status == 401 || status == 403) tokens.invalidate(depotId, appId, server)
+                    android.util.Log.w("VexaSteamLibrary", "Chunk depot $depotId host=${server.host}: ${if (status > 0) "HTTP $status" else error.javaClass.simpleName}")
+                    false
+                }
+                settled = true
+                if (fetched) {
+                    tokens.servers.done(server, destination.size, System.nanoTime() - started)
+                    return true
+                }
+                tokens.servers.failed(server)
+            } finally {
+                if (!settled) tokens.servers.release(server)
             }
-            if (fetched) return true
-            tokens.servers.failed(server)
             android.util.Log.w("VexaSteamLibrary", "Chunk depot $depotId attempt ${attempt + 1}/${servers.size} failed or timed out")
         }
         return false
@@ -535,7 +571,15 @@ object SteamDepotDownloader {
             return locks.getOrPut(key) { Mutex() }.withLock {
                 val now = System.currentTimeMillis()
                 entries[key]?.takeIf { it.expires > now }?.let { return@withLock it.value }
-                val response = withTimeoutOrNull(8000) { content.getCDNAuthToken(appId, depotId, host, this).await() }
+                // Files come over plain HTTPS. Losing the Steam session must not stop them, so ask
+                // the server without a token; one that needs it answers 401 and the download resumes.
+                val response = try {
+                    withTimeoutOrNull(8000) { content.getCDNAuthToken(appId, depotId, host, this).await() }
+                } catch (error: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    if (!isConnectionLoss(error)) throw error
+                    null
+                }
                 val value = response?.token?.takeIf { response.result == EResult.OK && it.isNotBlank() }
                 // Public servers need no token. Cache that answer too instead of issuing an RPC per chunk.
                 val expires = if (value != null) response.expiration.time - 30_000 else now + 30_000
@@ -567,20 +611,28 @@ object SteamDepotDownloader {
                 error("Steam's configured Windows launcher is missing or unsupported: $preferred. Verify the downloaded files; another executable cannot replace its launch arguments and setup.")
             }
         }
+        val scriptName = preferred?.replace('\\', '/')?.substringAfterLast('/')
+            ?.takeIf { it.endsWith(".sh", ignoreCase = true) }?.substringBefore('.')
         return root.walkTopDown()
             .maxDepth(6)
             .filter { it.isFile && isLaunchCandidate(it.name) }
             .mapNotNull { file -> executableRank(file, build)?.let { file to it } }
-            .minWithOrNull(compareBy<Pair<File, Int>> { it.second }.thenByDescending { it.first.length() })
+            .minWithOrNull(
+                compareBy<Pair<File, Int>> { it.second }
+                    // "deadcells.sh" is a script around the binary "deadcells" next to it.
+                    .thenBy { scriptName == null || !it.first.name.substringBefore('.').equals(scriptName, ignoreCase = true) }
+                    .thenByDescending { it.first.length() }
+            )
             ?.first
             ?.relativeTo(root)
             ?.path
             ?.replace('\\', '/')
     }
 
-    private fun isLaunchCandidate(name: String): Boolean {
+    /** False for libraries, also versioned ones such as libSDL2-2.0.so.0. */
+    internal fun isLaunchCandidate(name: String): Boolean {
         val lower = name.lowercase()
-        return !lower.endsWith(".so") && !lower.endsWith(".dll") &&
+        return !lower.endsWith(".so") && ".so." !in lower && !lower.endsWith(".hdll") && !lower.endsWith(".dll") &&
             "crashhandler" !in lower && !lower.startsWith("unins")
     }
 
