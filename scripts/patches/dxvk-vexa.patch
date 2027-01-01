@@ -4644,6 +4644,24 @@ index b0b03f9..e45686f 100644
        std::tuple(m_device, this, key));
      return &iter.first->second;
    }
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+index 76de00f..fa3c226 100644
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -1026,6 +1026,13 @@ namespace dxvk {
+     if (formatPair.first)
+       format = formatPair.first;
+ 
++    // VEXA lists the channel order first that reaches the screen without
++    // a conversion. The image is composed by a shader, so either one works.
++    if (numSupported && pSupported[0].colorSpace == colorSpace
++     && ((format == VK_FORMAT_B8G8R8A8_UNORM && pSupported[0].format == VK_FORMAT_R8G8B8A8_UNORM)
++      || (format == VK_FORMAT_R8G8B8A8_UNORM && pSupported[0].format == VK_FORMAT_B8G8R8A8_UNORM)))
++      format = pSupported[0].format;
++
+     // If the desired format is supported natively, use it
+     VkFormat fallback = VK_FORMAT_UNDEFINED;
+ 
 diff --git a/src/dxvk/dxvk_sampler.h b/src/dxvk/dxvk_sampler.h
 index 64691ce..7254c67 100644
 --- a/src/dxvk/dxvk_sampler.h

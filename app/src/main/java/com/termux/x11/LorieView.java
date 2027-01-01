@@ -33,6 +33,7 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
     private boolean released;
     private Runnable connectionListener;
     private IntConsumer syncListener;
+    private SurfaceListener surfaceListener;
     private int screenWidth = 1280, screenHeight = 720;
     private int screenRefreshRate = 60;
     private DisplayManager displayManager;
@@ -90,6 +91,19 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
         }
     }
     public void setConnectionListener(Runnable listener) { checkThread(); connectionListener = listener; }
+    /** VEXA: where the X screen is shown. The surface is null while there is none. */
+    public interface SurfaceListener { void onSurface(Surface surface, int left, int top, int right, int bottom, float refreshRate, boolean turned); }
+    public void setSurfaceListener(SurfaceListener listener) { checkThread(); surfaceListener = listener; if (getWidth() > 0) tellSurface(true); }
+    private void tellSurface(boolean shown) {
+        if (surfaceListener == null) return;
+        Surface surface = shown ? getHolder().getSurface() : null;
+        if (surface != null && !surface.isValid()) surface = null;
+        boolean known = viewportWidth > 0 && viewportHeight > 0;
+        int left = known ? viewportX : 0, top = known ? viewportY : 0;
+        surfaceListener.onSurface(surface, left, top, left + (known ? viewportWidth : getWidth()),
+                top + (known ? viewportHeight : getHeight()), screenRefreshRate,
+                getDisplay() != null && getDisplay().getRotation() % 2 == 1); // 90 or 270 degrees
+    }
     public void setSyncListener(IntConsumer listener) { checkThread(); syncListener = listener; }
     /** Consumes fd even if this view has already been released. */
     public void connect(int fd) {
@@ -129,8 +143,9 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
     @Override public void surfaceCreated(SurfaceHolder holder) { if (mNativeContext != 0) surfaceChanged(mNativeContext, holder.getSurface()); }
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         if (mNativeContext != 0) { surfaceChanged(mNativeContext, holder.getSurface()); updateViewport(); }
+        tellSurface(true);
     }
-    @Override public void surfaceDestroyed(SurfaceHolder holder) { if (mNativeContext != 0) surfaceChanged(mNativeContext, null); }
+    @Override public void surfaceDestroyed(SurfaceHolder holder) { tellSurface(false); if (mNativeContext != 0) surfaceChanged(mNativeContext, null); }
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow(); initialise(); updateRefreshRate();
         if (connectionListener != null) connectionListener.run();
@@ -152,12 +167,12 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
         }
     }
     /** Permanent disposal. A temporarily detached view recreates its endpoint on attachment. */
-    public void release() { checkThread(); released = true; connectionListener = null; syncListener = null; destroyContext(); }
+    public void release() { checkThread(); released = true; connectionListener = null; syncListener = null; tellSurface(false); surfaceListener = null; destroyContext(); }
     public void sendSync(int serial) { checkThread(); if (mNativeContext != 0) sendSync(mNativeContext, serial); }
     @Keep private void onSyncReply(int serial) { if (syncListener != null) syncListener.accept(serial); }
     @Keep private void setRendererViewport(int x, int y, int w, int h, float sx, float sy, float sw, float sh) {
         post(() -> { if (mNativeContext == 0) return; viewportX=x; viewportY=y; viewportWidth=w; viewportHeight=h;
-            sourceX=sx; sourceY=sy; sourceWidth=sw; sourceHeight=sh; });
+            sourceX=sx; sourceY=sy; sourceWidth=sw; sourceHeight=sh; tellSurface(true); });
     }
     private float pointerX(float x) { return sourceX + Math.max(0, Math.min(1, (x-viewportX)/Math.max(1, viewportWidth))) * sourceWidth; }
     private float pointerY(float y) { return sourceY + Math.max(0, Math.min(1, (y-viewportY)/Math.max(1, viewportHeight))) * sourceHeight; }

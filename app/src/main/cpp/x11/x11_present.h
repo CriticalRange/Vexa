@@ -34,6 +34,9 @@ public:
     // timeoutNs=0 polls available packets; UINT64_MAX is clamped to two seconds.
     // False on timeout leaves the pixmap busy and must not permit its reuse.
     bool WaitIdle(uint32_t pixmap, uint64_t timeoutNs, std::string &error);
+    // Whether nothing but this window, at exactly this size, is on the screen: no other window over
+    // it and no visible pointer. `reason` names what is in the way. False when the server is gone.
+    bool FillsScreen(uint32_t window, uint32_t width, uint32_t height, const char *&reason, std::string &error);
     bool FreePixmap(uint32_t pixmap, std::string &error);
     // Unrelated events remain available, rather than being discarded by waits.
     bool TakeEvent(std::vector<uint8_t> &event);

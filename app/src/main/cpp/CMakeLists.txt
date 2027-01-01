@@ -58,6 +58,8 @@ add_library(${CMAKE_PROJECT_NAME} SHARED
     runtime/surface_bridge.cpp
     x11/x11_present.cpp
     x11/vulkan_wsi.cpp
+    x11/direct_present.cpp
+    x11/quarter_turn.cpp
     wrapper/jni.cpp
     main.cpp)
 
@@ -209,6 +211,24 @@ add_custom_command(TARGET vexavkcaps POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:vexavkcaps>
         ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/arm64-v8a/libvexavkcaps.so)
 
+# The shaders of x11/quarter_turn.cpp, as lists of numbers it includes.
+file(GLOB VEXA_GLSLC ${ANDROID_NDK}/shader-tools/*/glslc ${ANDROID_NDK}/shader-tools/*/glslc.exe)
+foreach(VEXA_SHADER quarter_turn.vert quarter_turn.frag)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shaders/${VEXA_SHADER}.inc
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/shaders
+        COMMAND ${VEXA_GLSLC} -O -mfmt=num -o ${CMAKE_CURRENT_BINARY_DIR}/shaders/${VEXA_SHADER}.inc ${CMAKE_CURRENT_SOURCE_DIR}/x11/${VEXA_SHADER}
+        DEPENDS x11/${VEXA_SHADER})
+    list(APPEND VEXA_SHADERS ${CMAKE_CURRENT_BINARY_DIR}/shaders/${VEXA_SHADER}.inc)
+endforeach()
+add_custom_target(vexashaders DEPENDS ${VEXA_SHADERS})
+
+# The activity's side of x11/direct_present.h.
+add_library(vexadisplay SHARED x11/direct_display.cpp)
+target_compile_features(vexadisplay PRIVATE cxx_std_20)
+target_compile_options(vexadisplay PRIVATE -O2 -g -Wall -Wextra)
+target_link_options(vexadisplay PRIVATE -static-libstdc++ -Wl,--no-undefined)
+target_link_libraries(vexadisplay android log dl)
+
 # Proton VEXA: native ARM64 Wine runs in processes of its own, which load these libraries. Wine looks
 # them up by the names used on Linux; links in the runtime's lib directory lead there.
 add_library(vexaexec SHARED protonvexa/exec_bridge.c)
@@ -218,8 +238,12 @@ add_library(vexaalsa SHARED protonvexa/alsa.cpp)
 target_link_libraries(vexaalsa aaudio)
 add_library(vexasdl SHARED protonvexa/sdl_gamepad.cpp)
 # The Vulkan library presents through the same X11 code as the x86 runtime.
-add_library(vexavulkan SHARED protonvexa/vulkan_loader.cpp x11/vulkan_wsi.cpp x11/x11_present.cpp)
+add_library(vexavulkan SHARED protonvexa/vulkan_loader.cpp x11/vulkan_wsi.cpp x11/x11_present.cpp x11/direct_present.cpp x11/quarter_turn.cpp)
 target_compile_definitions(vexavulkan PRIVATE VEXA_PACED_BY_LOADER)
+foreach(VEXA_TURNING_TARGET vexa vexavulkan)
+    add_dependencies(${VEXA_TURNING_TARGET} vexashaders)
+    target_include_directories(${VEXA_TURNING_TARGET} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+endforeach()
 target_include_directories(vexavulkan PRIVATE ${FEX_ROOT}/External/Vulkan-Headers/include)
 target_link_libraries(vexavulkan android log dl)
 foreach(VEXA_WINE_TARGET vexaexec vexasysvshm vexaalsa vexasdl vexavulkan)

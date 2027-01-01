@@ -40,6 +40,7 @@ class ProtonSession(
     private var xBound = false
     private var xReady = false
     private var released = false
+    private var direct: DirectDisplay? = null
 
     private val replies =
         Messenger(
@@ -172,6 +173,8 @@ class ProtonSession(
         rendererReady = false
         xReady = false
         view.release()
+        direct?.close()
+        direct = null
         send(RealX11Service.STOP)
         if (xBound) {
             runCatching { context.unbindService(connection) }
@@ -191,6 +194,12 @@ class ProtonSession(
             return
         }
         view.connect(descriptor)
+        // The X server is up, so the directory of its socket exists.
+        if (direct == null) rootfs?.let { installed ->
+            val display = DirectDisplay(installed)
+            direct = display
+            view.setSurfaceListener(display::show)
+        }
         rendererReady = true
         view.requestFocus()
         onRendererReady()

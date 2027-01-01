@@ -59,7 +59,7 @@ struct PresentConnection::Impl {
     std::mutex mutex;
     int fd = -1;
     uint32_t base = 0, mask = 0, root = 0, visual = 0;
-    uint8_t rootDepth = 0, dri3 = 0, present = 0;
+    uint8_t rootDepth = 0, dri3 = 0, present = 0, xfixes = 0;
     uint16_t maxRequest = 0;
     uint64_t xid = 1, sequence = 0;
     Bytes received;
@@ -114,7 +114,7 @@ struct PresentConnection::Impl {
     }
     void Reset() {
         if (fd >= 0) close(fd);
-        fd = -1; base = mask = root = visual = 0; rootDepth = dri3 = present = 0;
+        fd = -1; base = mask = root = visual = 0; rootDepth = dri3 = present = xfixes = 0;
         maxRequest = 0; xid = 1; sequence = 0;
         received.clear(); events.clear(); windows.clear(); pixmaps.clear(); requests.clear();
         completeProfile = {}; idleProfile = {};
@@ -252,6 +252,22 @@ struct PresentConnection::Impl {
             if (!Packet(b, deadline, error)) return false;
             if (b[0] == 1 && Get16(b.data() + 2) == seq) { reply = std::move(b); return true; }
             if (!Dispatch(std::move(b), error)) return false;
+        }
+    }
+    // For questions about resources that may have just gone: an X error is an answer, not a failure.
+    enum class Answer { Yes, Refused, Lost };
+    Answer Ask(const Bytes &request, const char *name, Bytes &reply, Deadline deadline, std::string &error) {
+        uint16_t seq;
+        if (!Send(request, name, deadline, seq, error)) return Answer::Lost;
+        for (;;) {
+            Bytes b;
+            if (!Packet(b, deadline, error)) return Answer::Lost;
+            if (b[0] <= 1 && Get16(b.data() + 2) == seq) {
+                const bool refused = b[0] == 0;
+                reply = std::move(b);
+                return refused ? Answer::Refused : Answer::Yes;
+            }
+            if (!Dispatch(std::move(b), error)) return Answer::Lost;
         }
     }
     bool RoundTrip(Deadline deadline, std::string &error) {
@@ -521,6 +537,69 @@ bool PresentConnection::WaitIdle(uint32_t pixmap, uint64_t timeoutNs, std::strin
         if (!i.Packet(packet, deadline, error, false) || !i.Dispatch(std::move(packet), error)) return false;
         if (p->second.busy && Clock::now() >= deadline) return i.Fail(error, "X11 pixmap idle wait timed out", false);
     }
+    return true;
+}
+
+bool PresentConnection::FillsScreen(uint32_t window, uint32_t width, uint32_t height, const char *&reason, std::string &error) {
+    auto &i = *impl_; std::lock_guard<std::mutex> lock(i.mutex); error.clear();
+    using Answer = Impl::Answer;
+    if (!i.Ready(error)) return false;
+    const auto deadline = Clock::now() + IoLimit;
+    Bytes reply;
+    bool lost = false;
+    auto ask = [&](const Bytes &request, const char *name) {
+        const auto answer = i.Ask(request, name, reply, deadline, error);
+        lost |= answer == Answer::Lost;
+        return answer == Answer::Yes;
+    };
+    auto about = [&](uint8_t opcode, uint32_t id, const char *name) {
+        auto b = Request(opcode, 0, 8); Put32(b, 4, id);
+        return ask(b, name);
+    };
+    reason = "the window is gone";
+    if (!about(14, window, "GetGeometry")) return !lost;
+    const bool sized = Get16(reply.data() + 16) == width && Get16(reply.data() + 18) == height;
+    if (!about(14, i.root, "GetGeometry")) return !lost;
+    if (!sized || Get16(reply.data() + 16) != width || Get16(reply.data() + 18) != height) { reason = "the game does not fill the screen"; return true; }
+    auto b = Request(40, 0, 16); Put32(b, 4, window); Put32(b, 8, i.root);
+    if (!ask(b, "TranslateCoordinates")) return !lost;
+    if (Get32(reply.data() + 12)) { reason = "the game does not fill the screen"; return true; }
+    // The top-level window this one is in; its siblings above it come later in the root's list.
+    uint32_t top = window;
+    for (unsigned depth = 0;; ++depth) {
+        if (!about(15, top, "QueryTree")) return !lost;
+        const auto parent = Get32(reply.data() + 12);
+        if (parent == i.root || depth == 16) break;
+        if (!parent) { reason = "the window is gone"; return true; }
+        top = parent;
+    }
+    if (!about(15, i.root, "QueryTree")) return !lost;
+    std::vector<uint32_t> above;
+    bool found = false;
+    for (size_t n = 0; n < Get16(reply.data() + 16) && 36 + n * 4 <= reply.size(); ++n) {
+        const auto child = Get32(reply.data() + 32 + n * 4);
+        if (found) above.push_back(child);
+        found |= child == top;
+    }
+    if (!found) { reason = "the window is gone"; return true; }
+    for (const auto other : above) {
+        if (!about(3, other, "GetWindowAttributes")) { if (lost) return false; continue; }
+        if (Get16(reply.data() + 12) != 1 || reply[26] != 2) continue; // InputOutput and viewable
+        if (!about(14, other, "GetGeometry")) { if (lost) return false; continue; }
+        const int x = int16_t(Get16(reply.data() + 12)), y = int16_t(Get16(reply.data() + 14));
+        const int w = Get16(reply.data() + 16), h = Get16(reply.data() + 18);
+        // Wine keeps one-pixel helpers and windows parked outside the screen.
+        if (w > 1 && h > 1 && x < int(width) && y < int(height) && x + w > 0 && y + h > 0) { reason = "another window is over the game"; return true; }
+    }
+    if (!i.xfixes) {
+        if (!i.Extension("XFIXES", i.xfixes, deadline, error) || !i.Version(i.xfixes, 2, 0, deadline, error)) return false;
+    }
+    if (ask(Request(i.xfixes, 4, 4), "XFixesGetCursorImage")) {
+        // An invisible pointer is one without an opaque pixel.
+        for (size_t at = 32, n = size_t(Get16(reply.data() + 12)) * Get16(reply.data() + 14); n && at + 4 <= reply.size(); at += 4, --n)
+            if (Get32(reply.data() + at) >> 24) { reason = "the pointer is visible"; return true; }
+    } else if (lost) return false;
+    reason = nullptr;
     return true;
 }
 

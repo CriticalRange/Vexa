@@ -475,6 +475,31 @@ Measure allocator changes on real heap pages, not on made-up ones. A version tha
 once was 2.4x faster on full synthetic pages but 20% slower than the guest's algorithm on pages copied
 from the game, where there is a gap after every 2 to 11 objects. The version in use is 25 to 32% faster there.
 
+### Frames without the X server
+
+The X server draws each finished frame once more, at the full size of the phone's screen, and that costs
+half a CPU core. While a game's window fills the X screen exactly, no other window is over it and the
+pointer is invisible, its frames go to Android's compositor instead (`x11/direct_present.h`), as a layer
+over the X server's view (`x11/direct_display.cpp`, in the activity). This is checked twice a second;
+otherwise the X server draws as before. The log names the route and the reason: `frames go straight to the
+display` or `frames go through the X server: ...`. `VEXA_DIRECT_PRESENT=0` in a game's environment turns it
+off. OpenGL games always use the X server.
+
+What the phone (Mali-G720, MT6989, Android 16) taught, and the code relies on:
+
+- **Only RGBA buffers.** SurfaceFlinger aborts when it composes a `HAL_PIXEL_FORMAT_BGRA_8888` buffer with
+  the GPU (`Unable to generate SkImage`) and takes the phone's whole interface down. The activity refuses
+  every other format. On Arm GPUs `vulkan_wsi.cpp` lists `R8G8B8A8_UNORM` first and our DXVK takes the
+  first of the two 8-bit orders; games that still choose BGRA keep using the X server.
+- **Turned buffers.** The panel is upright, and the display hardware turned a landscape layer only 64 times
+  a second whatever its size. The GPU turns the frame at the game's resolution (`x11/quarter_turn.cpp`),
+  and then 144 Hz is reached. That small pass is the one copy left.
+- **Six images.** Android holds a buffer for about 30 ms, so these swapchains get six.
+
+Dead Cells, standing in the first room at 1280x720 with the phone at 39 C: 139 FPS and 96% of the frames one
+refresh after the last one, against 110-121 FPS and 71-82% through the X server. The VEXA process itself
+fell from 49% to 12% of a core.
+
 ### Performance overlay
 
 The "Performance overlay" switch sets `DXVK_HUD=fps,cpuload,gpuload,compiler,left=20`. `cpuload` and `left`

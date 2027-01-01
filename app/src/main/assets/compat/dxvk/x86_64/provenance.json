@@ -59,6 +59,7 @@
     "src/dxvk/dxvk_pipelayout.cpp": "16c20fe1e19aeaf65e8075ad190bcbb1f7aeceb8bc7f357f476d30714f0fbbe6",
     "src/dxvk/dxvk_pipelayout.h": "e948dd61d4b9ddf547199c156e5d3ce0db44147b129349d96ca5e2ba78291159",
     "src/dxvk/dxvk_pipemanager.cpp": "1d3073bb70ce073f3bf3586e57c32726d381301dbc3e557d87d561892b99a581",
+    "src/dxvk/dxvk_presenter.cpp": "fbc31356840bb60c537be8cf1e817a2929f1cfd3a7dc1b0d0ed1cdddd164bad9",
     "src/dxvk/dxvk_sampler.h": "03c46aac6207bb843b09108eed978201e88a811d4884a6dce52f1a261e13a364",
     "src/dxvk/dxvk_shader.cpp": "ca268ebb5b6af9ae319881004322fbc2ea52487454917290165498bc994550d7",
     "src/dxvk/dxvk_shader.h": "4f1d26e071108a4942881d479337a75c75eaceaaf1cc30676641b6eee19951ee",
@@ -125,10 +126,10 @@
     ]
   },
   "files": {
-    "d3d8.dll": "d89d53e6679b257cc237df49f9390b7a13f7ec95df40c99f70a55b766d878705",
-    "d3d9.dll": "e8d33c8f5e3d6cb03a2c0d8dff9faf9abb6a1af4739fedee3872f9b635e19936",
+    "d3d8.dll": "170ec35be2c3eba055486410959b1ac30ea45599a3cc4f5e6b3234decda56342",
+    "d3d9.dll": "f570e3f3e0f711037753d2001e2c4bd10155f24b69f60322d39f3c305624d3ed",
     "d3d10core.dll": "117cc02d7109168e27945a29527e8c3823979547c3b08e31aa8ad4fa40b342ea",
-    "d3d11.dll": "3e0615831d3b7a71aac4364c91a44239ee999cd579a9fe8c32dda8abd0451c79",
-    "dxgi.dll": "e10ba623f60de5588fea5c618e2e92ce73c4fd0fb8aab2fd732192a932784780"
+    "d3d11.dll": "427ea6f745d26b5a617a40d0216754160b3e996e3777a836bdf4615f975689db",
+    "dxgi.dll": "600d65c82b0c68d98a1194d4fb1c56addf8d0ae563d2dcee7a020ebde3fa1717"
   }
 }
