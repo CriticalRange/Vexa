@@ -11018,10 +11018,10 @@ index 0000000..3480dec
 +bool bcn_cache_prepare(struct device*, struct command_buffer*, const BcnCacheBinding&, struct buffer* decoded, uint32_t width, uint32_t height, uint32_t format);
 +void bcn_cache_release_device(struct device*);
 diff --git a/src/bcn_layer.cpp b/src/bcn_layer.cpp
-index 78d4247..f9a6136 100644
+index 78d4247..303ebcd 100644
 --- a/src/bcn_layer.cpp
 +++ b/src/bcn_layer.cpp
-@@ -1,1182 +1,1082 @@
+@@ -1,1182 +1,1076 @@
 -#include "bcn_layer.hpp"
 -#include "bcn.hpp"
 -#include "logger.hpp"
@@ -12213,6 +12213,7 @@ index 78d4247..f9a6136 100644
 +#include "bcn_cache_gpu.hpp"
 +#include "device_feature_chain.hpp"
 +#include "logger.hpp"
++#include "object_registry.hpp"
 +#include "vulkan/vk_layer.h"
 +
 +#include <memory>
@@ -12226,7 +12227,7 @@ index 78d4247..f9a6136 100644
 +std::unordered_map<void *, VkPhysicalDeviceFeatures> featuresMap;
 +std::unordered_map<void *, VkPhysicalDeviceProperties2> propertiesMap;
 +std::unordered_map<void *, VkPhysicalDeviceDriverProperties> driverPropertiesMap;
-+std::unordered_map<void *, std::shared_ptr<struct device>> deviceMap;
++static object_registry<void *, std::shared_ptr<struct device>> deviceMap;
 +
 +bool bcn_compute_auto = false;
 +
@@ -12239,12 +12240,7 @@ index 78d4247..f9a6136 100644
 +struct device *
 +get_device(VkDevice device)
 +{
-+    auto it = deviceMap.find(GetKey(device));
-+
-+	if (it == deviceMap.end())
-+		return nullptr;
-+
-+	return it->second.get();
++    return deviceMap.find(GetKey(device));
 +}
 +
 +SyncPool::~SyncPool() {
@@ -13111,7 +13107,7 @@ index 78d4247..f9a6136 100644
 +
 +	{
 +		scoped_lock l(global_lock);
-+    	deviceMap[GetKey(*pDevice)] = device;
++    	deviceMap.insert(GetKey(*pDevice), device);
 +    }
 +
 +	return VK_SUCCESS;
@@ -13143,13 +13139,11 @@ index 78d4247..f9a6136 100644
 +    bcn_release_device_commands(dev);
 +    bcn_release_device_queues(dev);
 +    {
-+        extern std::unordered_map<VkImage, std::unique_ptr<struct image>> imagesMap;
-+        extern std::unordered_map<VkBuffer, std::unique_ptr<struct buffer>> buffersMap;
++        extern object_registry<VkImage, std::unique_ptr<struct image>> imagesMap;
++        extern object_registry<VkBuffer, std::unique_ptr<struct buffer>> buffersMap;
 +        scoped_lock l(global_lock);
-+        for (auto it=imagesMap.begin();it!=imagesMap.end();)
-+            if (it->second->device==dev) it=imagesMap.erase(it); else ++it;
-+        for (auto it=buffersMap.begin();it!=buffersMap.end();)
-+            if (it->second->device==dev) it=buffersMap.erase(it); else ++it;
++        imagesMap.erase_if([&](const struct image& i) { return i.device == dev; });
++        buffersMap.erase_if([&](const struct buffer& b) { return b.device == dev; });
 +    }
 +    bcn_cache_release_device(dev);
 +    dev->syncPool.reset();
@@ -13892,10 +13886,10 @@ index 695c186..3d88ee1 100755
 +
 +#endif
 diff --git a/src/buffer.cpp b/src/buffer.cpp
-index dfd6dde..8cd7d2a 100755
+index dfd6dde..ff02889 100755
 --- a/src/buffer.cpp
 +++ b/src/buffer.cpp
-@@ -1,213 +1,178 @@
+@@ -1,213 +1,175 @@
 -#include "buffer.hpp"
 -
 -#include "bcn_layer.hpp"
@@ -14115,7 +14109,9 @@ index dfd6dde..8cd7d2a 100755
 +#include <atomic>
 +#include <limits>
 +
-+std::unordered_map<VkBuffer, std::unique_ptr<struct buffer>> buffersMap;
++#include "object_registry.hpp"
++
++object_registry<VkBuffer, std::unique_ptr<struct buffer>> buffersMap;
 +std::atomic<int> bufferIdCounter;
 +
 +std::unique_ptr<struct buffer>
@@ -14160,12 +14156,7 @@ index dfd6dde..8cd7d2a 100755
 +struct buffer *
 +find_buffer(VkBuffer buffer)
 +{
-+	auto it = buffersMap.find(buffer);
-+
-+	if (it == buffersMap.end())
-+		return nullptr;
-+
-+	return it->second.get();
++	return buffersMap.find(buffer);
 +}
 +
 +VK_LAYER_EXPORT VkResult VKAPI_CALL
@@ -14202,7 +14193,7 @@ index dfd6dde..8cd7d2a 100755
 +
 +	{
 +		scoped_lock l(global_lock);
-+		buffersMap[*pBuffer] = std::move(buf);
++		buffersMap.insert(*pBuffer, std::move(buf));
 +	}
 +
 +	return VK_SUCCESS;
@@ -14393,10 +14384,10 @@ index 0000000..a3f6785
 + if(accounted)bcn_memory_free(memoryKind,allocationSize);
 +}
 diff --git a/src/command_buffer.cpp b/src/command_buffer.cpp
-index 7aa6ae1..8439333 100755
+index 7aa6ae1..dbc3b0e 100755
 --- a/src/command_buffer.cpp
 +++ b/src/command_buffer.cpp
-@@ -1,660 +1,769 @@
+@@ -1,660 +1,763 @@
 -#include "command_buffer.hpp"
 -#include "bcn_layer.hpp"
 -#include "image.hpp"
@@ -15067,18 +15058,14 @@ index 7aa6ae1..8439333 100755
 +#include "staging_resources.hpp"
 +#include "bc_shadow.hpp"
 +#include "bcn_policy.hpp"
++#include "object_registry.hpp"
 +
-+std::unordered_map<VkCommandBuffer, std::shared_ptr<struct command_buffer>> commandBuffersMap;
++static object_registry<VkCommandBuffer, std::shared_ptr<struct command_buffer>> commandBuffers;
 +
 +struct command_buffer *
 +get_command_buffer(VkCommandBuffer commandbuffer)
 +{
-+	auto it = commandBuffersMap.find(commandbuffer);
-+
-+	if (it == commandBuffersMap.end())
-+		return nullptr;
-+
-+	return it->second.get();
++	return commandBuffers.find(commandbuffer);
 +}
 +
 +VkResult DispatchOneShotAndSample(
@@ -15132,7 +15119,7 @@ index 7aa6ae1..8439333 100755
 +
 +    {
 +        scoped_lock l(global_lock);
-+        commandBuffersMap[commandBuffer] = cb;
++        commandBuffers.insert(commandBuffer, cb);
 +    }
 +
 +    VkCommandBufferBeginInfo begin_info = {
@@ -15196,7 +15183,7 @@ index 7aa6ae1..8439333 100755
 +cleanup_registry:
 +    {
 +        scoped_lock l(global_lock);
-+        commandBuffersMap.erase(commandBuffer);
++        commandBuffers.erase(commandBuffer);
 +    }
 +    table.FreeCommandBuffers(dev->handle, command_pool, 1, &commandBuffer);
 +    table.DestroyCommandPool(dev->handle, command_pool, nullptr);
@@ -15233,7 +15220,7 @@ index 7aa6ae1..8439333 100755
 +		cmd->reset_compute_state();
 +		{
 +			scoped_lock l(global_lock);
-+			commandBuffersMap[pCommandBuffers[i]] = cmd;
++			commandBuffers.insert(pCommandBuffers[i], cmd);
 +		}
 +	}
 +
@@ -15258,7 +15245,7 @@ index 7aa6ae1..8439333 100755
 +			continue;
 +
 +	    dev->table.FreeCommandBuffers(dev->handle, commandPool, 1, &cb->handle);
-+		commandBuffersMap.erase(pCommandBuffers[i]);
++		commandBuffers.erase(pCommandBuffers[i]);
 +	}
 +}
 +
@@ -15787,22 +15774,23 @@ index 7aa6ae1..8439333 100755
 +    auto result = dev->table.ResetCommandPool(device, pool, flags);
 +    if (result == VK_SUCCESS) {
 +        scoped_lock lock(global_lock);
-+        for (auto& pair : commandBuffersMap) if (pair.second->device == dev && pair.second->pool == pool) {
-+            pair.second->currentStagingResources = std::make_shared<StagingResources>(device);
-+            pair.second->recordingError=VK_SUCCESS;
-+            pair.second->reset_compute_state();
++        for (auto* cb : commandBuffers.select([&](const command_buffer& c) { return c.device == dev && c.pool == pool; })) {
++            cb->currentStagingResources = std::make_shared<StagingResources>(device);
++            cb->recordingError=VK_SUCCESS;
++            cb->reset_compute_state();
 +        }
 +    }
 +    return result;
 +}
 +VK_LAYER_EXPORT void VKAPI_CALL BCnLayer_DestroyCommandPool(VkDevice device, VkCommandPool pool, const VkAllocationCallbacks* alloc) {
 +    auto* dev = get_device(device); if (!dev) return;
-+    dev->table.DestroyCommandPool(device, pool, alloc);
-+    scoped_lock lock(global_lock);
-+    for (auto it = commandBuffersMap.begin(); it != commandBuffersMap.end();) {
-+        if (it->second->device == dev && it->second->pool == pool) it = commandBuffersMap.erase(it);
-+        else ++it;
++    // Untrack first: once the driver frees the pool, another thread may be handed
++    // the same pool and command buffer handles and start tracking them.
++    {
++        scoped_lock lock(global_lock);
++        commandBuffers.erase_if([&](const command_buffer& c) { return c.device == dev && c.pool == pool; });
 +    }
++    dev->table.DestroyCommandPool(device, pool, alloc);
 +}
 +VK_LAYER_EXPORT void VKAPI_CALL BCnLayer_CmdExecuteCommands(VkCommandBuffer commandBuffer, uint32_t count, const VkCommandBuffer* children) {
 +    auto* cb = get_command_buffer(commandBuffer); if (!cb) return;
@@ -15821,10 +15809,7 @@ index 7aa6ae1..8439333 100755
 +
 +void bcn_release_device_commands(device* dev) {
 +    scoped_lock lock(global_lock);
-+    for (auto it = commandBuffersMap.begin(); it != commandBuffersMap.end();) {
-+        if (it->second->device == dev) it = commandBuffersMap.erase(it);
-+        else ++it;
-+    }
++    commandBuffers.erase_if([&](const command_buffer& c) { return c.device == dev; });
 +}
 diff --git a/src/command_buffer.hpp b/src/command_buffer.hpp
 index 62c6f42..7a80845 100755
@@ -17930,10 +17915,10 @@ index c3262e2..7c6ad44 100644
 +#endif
 +}
 diff --git a/src/fence.cpp b/src/fence.cpp
-index 45765a5..2112090 100755
+index 45765a5..fbd6342 100755
 --- a/src/fence.cpp
 +++ b/src/fence.cpp
-@@ -1,77 +1,77 @@
+@@ -1,77 +1,74 @@
 -#include "fence.hpp"
 -
 -std::unordered_map<VkFence, std::shared_ptr<struct fence>> fencesMap;
@@ -18013,17 +17998,14 @@ index 45765a5..2112090 100755
 -}
 +#include "fence.hpp"
 +
-+std::unordered_map<VkFence, std::shared_ptr<struct fence>> fencesMap;
++#include "object_registry.hpp"
++
++static object_registry<VkFence, std::shared_ptr<struct fence>> fencesMap;
 +
 +struct fence *
 +get_fence(VkFence fence) 
 +{
-+	auto it = fencesMap.find(fence);
-+
-+	if (it == fencesMap.end())
-+		return nullptr;
-+
-+	return it->second.get();
++	return fencesMap.find(fence);
 +}
 +
 +VK_LAYER_EXPORT VkResult VKAPI_CALL
@@ -18049,7 +18031,7 @@ index 45765a5..2112090 100755
 +
 +	{
 +		scoped_lock l(global_lock);
-+		fencesMap[*pFence] = fence;
++		fencesMap.insert(*pFence, fence);
 +	}
 +
 +	return VK_SUCCESS;
@@ -18122,10 +18104,10 @@ index c190dba..e59e81d 100755
 +
 +#endif
 diff --git a/src/image.cpp b/src/image.cpp
-index 748f686..6922147 100755
+index 748f686..5eccf21 100755
 --- a/src/image.cpp
 +++ b/src/image.cpp
-@@ -1,199 +1,199 @@
+@@ -1,199 +1,196 @@
 -#include "image.hpp"
 -#include <vector>
 -
@@ -18328,16 +18310,13 @@ index 748f686..6922147 100755
 +#include "image.hpp"
 +#include <vector>
 +
-+std::unordered_map<VkImage, std::unique_ptr<struct image>> imagesMap;
++#include "object_registry.hpp"
++
++object_registry<VkImage, std::unique_ptr<struct image>> imagesMap;
 +
 +struct image *
 +find_image(VkImage image) {
-+	auto it = imagesMap.find(image);
-+
-+	if (it == imagesMap.end())
-+		return nullptr;
-+
-+	return it->second.get();
++	return imagesMap.find(image);
 +}
 +
 +std::string image_to_string(const image* img) {
@@ -18467,7 +18446,7 @@ index 748f686..6922147 100755
 +
 +    {
 +    	scoped_lock l(global_lock);
-+    	imagesMap[*pImage] = std::move(image);
++    	imagesMap.insert(*pImage, std::move(image));
 +    }
 +
 +	return VK_SUCCESS;
@@ -19948,6 +19927,81 @@ index 0000000..15a66dc
 +  return instance;
 +}
 +} // namespace mip_cache
+diff --git a/src/object_registry.hpp b/src/object_registry.hpp
+new file mode 100644
+index 0000000..e71baf8
+--- /dev/null
++++ b/src/object_registry.hpp
+@@ -0,0 +1,69 @@
++#pragma once
++
++#include <mutex>
++#include <shared_mutex>
++#include <unordered_map>
++#include <utility>
++#include <vector>
++
++// Handle -> tracked object map that is safe to read while other threads create
++// or destroy unrelated objects. Vulkan only requires external synchronization
++// per object, so a recording thread may look up its command buffer while a
++// loader thread inserts an image and rehashes the table.
++//
++// The lock covers the table only. A pointer returned by find() stays valid
++// because Vulkan forbids destroying an object that is still in use. It is a leaf
++// lock: it may be taken with global_lock held, never the other way around, and
++// objects are always destroyed after it is released.
++template <typename Key, typename Pointer>
++class object_registry {
++public:
++    using element = typename Pointer::element_type;
++
++    element* find(Key key) const {
++        std::shared_lock lock(mutex);
++        const auto it = entries.find(key);
++        return it == entries.end() ? nullptr : it->second.get();
++    }
++
++    void insert(Key key, Pointer value) {
++        std::unique_lock lock(mutex);
++        std::swap(entries[key], value);
++        lock.unlock(); // A replaced object is destroyed with value, unlocked.
++    }
++
++    void erase(Key key) {
++        std::unique_lock lock(mutex);
++        auto removed = entries.extract(key);
++        lock.unlock();
++    }
++
++    template <typename Predicate>
++    void erase_if(Predicate&& predicate) {
++        std::vector<Pointer> removed;
++        std::unique_lock lock(mutex);
++        for (auto it = entries.begin(); it != entries.end();) {
++            if (predicate(*it->second)) {
++                removed.push_back(std::move(it->second));
++                it = entries.erase(it);
++            } else {
++                ++it;
++            }
++        }
++        lock.unlock();
++    }
++
++    // Snapshot of matching objects; the caller must keep them alive.
++    template <typename Predicate>
++    std::vector<element*> select(Predicate&& predicate) const {
++        std::vector<element*> found;
++        std::shared_lock lock(mutex);
++        for (const auto& entry : entries)
++            if (predicate(*entry.second)) found.push_back(entry.second.get());
++        return found;
++    }
++
++private:
++    mutable std::shared_mutex mutex;
++    std::unordered_map<Key, Pointer> entries;
++};
 diff --git a/src/pipeline_state.cpp b/src/pipeline_state.cpp
 index 0f054f6..589f588 100644
 --- a/src/pipeline_state.cpp
@@ -20329,10 +20383,10 @@ index 9489e39..08dda3a 100644
 +
 +#endif // PIPELINE_STATE_HPP
 diff --git a/src/queue.cpp b/src/queue.cpp
-index 5157ae5..17e7996 100755
+index 5157ae5..62c885b 100755
 --- a/src/queue.cpp
 +++ b/src/queue.cpp
-@@ -1,265 +1,312 @@
+@@ -1,265 +1,309 @@
 -#include "queue.hpp"
 -#include "command_buffer.hpp"
 -#include "mali_gpu_profiler.hpp"
@@ -20602,18 +20656,15 @@ index 5157ae5..17e7996 100755
 +#include "command_buffer.hpp"
 +#include "mali_gpu_profiler.hpp"
 +#include "staging_resources.hpp"
++#include "object_registry.hpp"
 +#include <chrono>
 +
 +
-+std::unordered_map<VkQueue, std::shared_ptr<struct queue>> queuesMap;
++static object_registry<VkQueue, std::shared_ptr<struct queue>> queuesMap;
 +
 +struct queue *
 +get_queue(VkQueue queue) {
-+    auto it = queuesMap.find(queue);
-+    if (it == queuesMap.end())
-+        return nullptr;
-+
-+    return it->second.get();
++    return queuesMap.find(queue);
 +}
 +
 +#define COPY_INFOS(infos, count, vec) \
@@ -20724,7 +20775,9 @@ index 5157ae5..17e7996 100755
 +    queue->handle = *pQueue;
 +    queue->device = dev;
 +
-+    queuesMap[*pQueue] = queue;
++    // A queue may be fetched again while another thread submits to it; keep the
++    // object that thread is using.
++    if (!get_queue(*pQueue)) queuesMap.insert(*pQueue, queue);
 +}
 +
 +static std::atomic_int kStagingResourceCounter;
@@ -20896,10 +20949,7 @@ index 5157ae5..17e7996 100755
 +
 +void bcn_release_device_queues(device* dev) {
 +    scoped_lock lock(global_lock);
-+    for (auto it = queuesMap.begin(); it != queuesMap.end();) {
-+        if (it->second->device == dev) it = queuesMap.erase(it);
-+        else ++it;
-+    }
++    queuesMap.erase_if([&](const struct queue& q) { return q.device == dev; });
 +}
 +
 +VK_LAYER_EXPORT void VKAPI_CALL BCnLayer_GetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2* info, VkQueue* output) {
@@ -20908,7 +20958,8 @@ index 5157ae5..17e7996 100755
 +    if (!function) { *output = VK_NULL_HANDLE; return; }
 +    function(device,info,output);
 +    auto tracked=std::make_shared<struct queue>(); tracked->handle=*output; tracked->device=dev;
-+    scoped_lock lock(global_lock); queuesMap[*output]=std::move(tracked);
++    scoped_lock lock(global_lock);
++    if (!get_queue(*output)) queuesMap.insert(*output, std::move(tracked));
 +}
 diff --git a/src/queue.hpp b/src/queue.hpp
 index 6d8d3fd..464c7d7 100755
@@ -25989,12 +26040,73 @@ index 0000000..5c4f51c
 +         "failure cleanup, bounded disk warm start; peak %zu bytes\n",
 +         peak_bytes);
 +}
+diff --git a/tests/object_registry_test.cpp b/tests/object_registry_test.cpp
+new file mode 100644
+index 0000000..23551ef
+--- /dev/null
++++ b/tests/object_registry_test.cpp
+@@ -0,0 +1,55 @@
++// Lookups must stay valid while other threads insert, erase and rehash.
++#include "../src/object_registry.hpp"
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <memory>
++#include <thread>
++
++#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #x); std::exit(1); } } while (0)
++
++struct object { uintptr_t id; int owner; };
++static object_registry<uintptr_t, std::unique_ptr<object>>* reentrant;
++struct chained { ~chained() { reentrant->find(1); } };
++
++int main() {
++    object_registry<uintptr_t, std::unique_ptr<object>> registry;
++    reentrant = &registry;
++    for (uintptr_t id = 1; id <= 64; ++id) registry.insert(id, std::make_unique<object>(object{id, 1}));
++    CHECK(registry.find(1) && registry.find(1)->id == 1);
++    CHECK(!registry.find(1000));
++
++    std::atomic<bool> stop{false};
++    std::atomic<unsigned> bad{0};
++    std::vector<std::thread> threads;
++    for (int t = 0; t < 4; ++t) threads.emplace_back([&] {
++        while (!stop) for (uintptr_t id = 1; id <= 64; ++id) {
++            auto* found = registry.find(id);
++            if (!found || found->id != id) ++bad;
++        }
++    });
++    for (int t = 0; t < 2; ++t) threads.emplace_back([&, t] {
++        const uintptr_t base = 100000u * (t + 1);
++        for (int round = 0; round < 40; ++round) {
++            for (uintptr_t i = 0; i < 2000; ++i) registry.insert(base + i, std::make_unique<object>(object{base + i, 2 + t}));
++            if (round % 2) registry.erase_if([&](const object& o) { return o.owner == 2 + t; });
++            else for (uintptr_t i = 0; i < 2000; ++i) registry.erase(base + i);
++        }
++    });
++    threads[4].join(); threads[5].join();
++    stop = true;
++    for (int t = 0; t < 4; ++t) threads[t].join();
++    CHECK(bad == 0);
++    CHECK(registry.select([](const object&) { return true; }).size() == 64);
++
++    // Destructors run without the lock, so they may use registries themselves.
++    object_registry<int, std::unique_ptr<chained>> nested;
++    nested.insert(1, std::make_unique<chained>());
++    nested.insert(1, std::make_unique<chained>());
++    nested.erase(1);
++    nested.insert(2, std::make_unique<chained>());
++    nested.erase_if([](const chained&) { return true; });
++    CHECK(!nested.find(2));
++    std::puts("object registry passed");
++}
 diff --git a/tests/run_policy_tests.py b/tests/run_policy_tests.py
 new file mode 100644
-index 0000000..b3b9da6
+index 0000000..c341b6d
 --- /dev/null
 +++ b/tests/run_policy_tests.py
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,15 @@
 +from pathlib import Path
 +import os, subprocess
 +root = Path(__file__).resolve().parents[1]
@@ -26003,12 +26115,13 @@ index 0000000..b3b9da6
 +vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
 +install = subprocess.check_output([str(vswhere), '-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath'], text=True).strip()
 +vcvars = Path(install) / 'VC/Auxiliary/Build/vcvars64.bat'
-+exe = out / 'bcn_policy_test.exe'
-+args = ['cl', '/nologo', '/EHsc', '/std:c++20', '/W4', '/I' + str(root.parent / 'FEX/External/Vulkan-Headers/include'), '/Fe:' + str(exe), '/Fo:' + str(out / 'bcn_policy_test.obj'), str(root / 'tests/bcn_policy_test.cpp')]
-+batch = out / 'compile.bat'
-+batch.write_text('@echo off\ncall "' + str(vcvars) + '" >nul && ' + subprocess.list2cmdline(args) + '\n')
-+subprocess.run(['cmd.exe', '/d', '/c', str(batch)], check=True)
-+subprocess.run([str(exe)], check=True)
++for name in ('bcn_policy_test', 'object_registry_test'):
++    exe = out / (name + '.exe')
++    args = ['cl', '/nologo', '/EHsc', '/std:c++20', '/W4', '/I' + str(root.parent / 'FEX/External/Vulkan-Headers/include'), '/Fe:' + str(exe), '/Fo:' + str(out / (name + '.obj')), str(root / 'tests' / (name + '.cpp'))]
++    batch = out / 'compile.bat'
++    batch.write_text('@echo off\ncall "' + str(vcvars) + '" >nul && ' + subprocess.list2cmdline(args) + '\n')
++    subprocess.run(['cmd.exe', '/d', '/c', str(batch)], check=True)
++    subprocess.run([str(exe)], check=True)
 diff --git a/tests/shadow_test.cpp b/tests/shadow_test.cpp
 new file mode 100644
 index 0000000..31e8dd8

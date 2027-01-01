@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 from runtime_copy import copy_payload
+import stage_runtime_assets as guest_assets
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 VEXA = os.path.normpath(os.path.join(ROOT, "..", ".."))
@@ -14,20 +15,23 @@ RUNTIME = os.path.join(VEXA, "app", "src", "main", "assets", "runtime")
 FEX_BUILD = os.environ.get("FEX_BUILD_DIR", os.path.normpath(os.path.join(VEXA, "..", "FEX", "build-android-arm64-ninja")))
 THIRD_PARTY = os.path.join(VEXA, "third_party", "install-android-arm64")
 
+# Outputs of scripts/build_x11_fakes.sh that belong in the native rootfs.
+X11_SHIMS = (
+    "libX11.so.6", "libXcursor.so.1", "libXext.so.6", "libXfixes.so.3", "libXi.so.6", "libXinerama.so.1",
+    "libXrandr.so.2", "libXrender.so.1", "libXss.so.1", "libXxf86vm.so.1", "libdbus-1.so.3", "libgbm.so.1",
+    "libpulse.so.0", "libpulse-simple.so.0", "libudev.so.1", "libxcb.so.1", "libxkbcommon-x11.so.0",
+    "libvexa_evdev.so", "libvexa_glmap.so", "libvexa_memcpy214.so",
+)
+
 PAYLOADS = (
     ("x86_64", os.path.join(FEX_BUILD, "Guest", "libVDSO-guest.so"), "thunks/guest/libVDSO-guest.so"),
     ("x86_64", os.path.join(VEXA, "guest-tests", "audio", "libasound.so.2"),
      "rootfs/usr/lib/x86_64-linux-gnu/libasound.so.2"),
-    # Keep the XkbGetMap fix in the APK; a manually pushed device shim must
-    # not regress to the stale rootfs copy on the next runtime installation.
-    ("x86_64", os.path.join(VEXA, "guest-tests", "x11-fake", "libX11.so.6"),
-     "rootfs/usr/lib/x86_64-linux-gnu/libX11.so.6"),
-    # Virtual Xbox 360 pad: every evdev/udev-reading guest sees one standard
-    # controller, so each game applies its own default bindings.
-    ("x86_64", os.path.join(VEXA, "guest-tests", "x11-fake", "libvexa_evdev.so"),
-     "rootfs/usr/lib/x86_64-linux-gnu/libvexa_evdev.so"),
-    ("x86_64", os.path.join(VEXA, "guest-tests", "x11-fake", "libudev.so.1"),
-     "rootfs/usr/lib/x86_64-linux-gnu/libudev.so.1"),
+    # Every shim comes from the source tree, so a fix there cannot be shadowed
+    # by an older copy in the assets. libvexa_evdev and libudev together show
+    # each guest one standard Xbox 360 pad.
+    *(("x86_64", os.path.join(VEXA, "guest-tests", "x11-fake", name), "rootfs/usr/lib/x86_64-linux-gnu/" + name)
+      for name in X11_SHIMS),
     ("x86_64", os.path.join(FEX_BUILD, "Guest", "libopenal-guest.so"), "thunks/guest/libopenal-guest.so"),
     ("aarch64", os.path.join(FEX_BUILD, "HostLibs_64", "libopenal-host.so"), "thunks/host/libopenal-host.so"),
     ("x86_64", os.path.join(FEX_BUILD, "Guest", "libGL-guest.so"), "thunks/guest/libGL-guest.so"),
@@ -101,6 +105,50 @@ def update_stamp():
         output.write(f"vexa-graphics-1:{digest.hexdigest()[:16]}\n")
 
 
+def stage_sdl12(source, directory):
+    """SDL 1.2 is a layer over SDL2 and needs its renderer, which the SDL2 thunk
+    does not forward. Point it at a private copy of the real SDL2 instead.
+    """
+    original, private = b"libSDL2-2.0.so.0", b"libVEXA-2.0.so.0"
+    with open(source, "rb") as handle:
+        data = handle.read()
+    if original not in data:
+        raise SystemExit(f"{source} does not load {original.decode()}")
+    with open(os.path.join(directory, "libSDL-1.2.so.0"), "wb") as handle:
+        handle.write(data.replace(original, private))
+    copy_payload(guest_assets.find_elf(original.decode()), os.path.join(directory, private.decode()))
+    print("staged guest library libSDL-1.2.so.0 with its SDL2", flush=True)
+
+
+def stage_missing_guest_libraries():
+    """Add the guest libraries that stage_runtime_assets lists and the APK lacks.
+
+    Those already there stay as they are, so a normal build never replaces a
+    shim, but a library added to the list needs no separate staging step.
+    """
+    directory = os.path.join(RUNTIME, "rootfs", "usr", "lib", "x86_64-linux-gnu")
+    os.makedirs(directory, exist_ok=True)
+    missing = []
+    for soname in guest_assets.SONAMES:
+        destination = os.path.join(directory, soname)
+        if os.path.isfile(destination):
+            continue
+        source = guest_assets.find_elf(soname)
+        if source and soname == "libSDL-1.2.so.0":
+            stage_sdl12(source, directory)
+            continue
+        marker = guest_assets.FAKE_LIB_MARKERS.get(soname)
+        if source and marker and not guest_assets.has_marker(source, marker):
+            source = None
+        if not source:
+            missing.append(soname)
+            continue
+        copy_payload(source, destination)
+        print(f"staged guest library {soname}", flush=True)
+    if missing:
+        raise SystemExit("guest libraries missing from the sysroot: " + ", ".join(missing))
+
+
 def main():
     i386 = None
     if os.environ.get('VEXA_BUILD_32BIT_THUNKS', 'ON') == 'ON':
@@ -119,12 +167,16 @@ def main():
         copy_payload(source, destination)
         print(f"staged {relative}", flush=True)
 
+    stage_missing_guest_libraries()
+
+    nm = os.environ.get('VEXA_GL_NM')
     if i386:
         i386.stage()
-        nm = os.environ.get('VEXA_GL_NM')
         if nm:
             subprocess.run([sys.executable, os.path.join(VEXA, 'scripts', 'stage_gl_runtime.py'),
                             '--build', FEX_BUILD, '--nm', nm], check=True)
+        if nm:
+            subprocess.run([sys.executable, os.path.join(ROOT, 'check_guest_libraries.py'), nm], check=True)
     update_stamp()
     print("SDL3_THUNKS_READY", flush=True)
 

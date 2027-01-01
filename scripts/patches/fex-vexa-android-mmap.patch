@@ -1,7 +1,7 @@
-diff --git b/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp a/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp
-index 482a76a7e..87b83986d 100644
---- b/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp
-+++ a/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp
+index eec7f6f6a26b73c14d88e018b5d50523c8773bd5..a27189d52b5289c69ef8920d0af5899426c1e857 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp
 @@ -13,8 +13,15 @@ $end_info$
  #include "Common/FileMappingBaseAddress.h"
  
@@ -18,7 +18,7 @@ index 482a76a7e..87b83986d 100644
  #include <sys/file.h>
  #include <sys/mman.h>
  #include <sys/personality.h>
-@@ -329,6 +336,219 @@ LoadCodeCache(FEXCore::Core::InternalThreadState& Thread, VMATracking::VMATracki
+@@ -330,6 +337,219 @@ LoadCodeCache(FEXCore::Core::InternalThreadState& Thread, VMATracking::VMATracki
    return Result;
  }
  
@@ -238,7 +238,7 @@ index 482a76a7e..87b83986d 100644
  void* SyscallHandler::GuestMmap(bool Is64Bit, FEXCore::Core::InternalThreadState* Thread, void* addr, size_t length, int prot, int flags,
                                  int fd, off_t offset) {
    LOGMAN_THROW_A_FMT(Is64Bit || (length >> 32) == 0, "values must fit to 32 bits");
-@@ -346,17 +566,32 @@ void* SyscallHandler::GuestMmap(bool Is64Bit, FEXCore::Core::InternalThreadState
+@@ -347,17 +567,32 @@ void* SyscallHandler::GuestMmap(bool Is64Bit, FEXCore::Core::InternalThreadState
      //       us to be more optimal by using GuardSignalDeferringSection instead
      auto lk = FEXCore::GuardSignalDeferringSectionWithFallback(VMATracking.Mutex, Thread);
  
@@ -274,7 +274,7 @@ index 482a76a7e..87b83986d 100644
        }
      }
  
-@@ -393,25 +628,37 @@ uint64_t SyscallHandler::GuestMunmap(bool Is64Bit, FEXCore::Core::InternalThread
+@@ -394,25 +629,37 @@ uint64_t SyscallHandler::GuestMunmap(bool Is64Bit, FEXCore::Core::InternalThread
      // To be more optimal the frontend should provide this code with a valid Thread object earlier.
      auto lk = FEXCore::GuardSignalDeferringSectionWithFallback(VMATracking.Mutex, Thread);
  
@@ -327,7 +327,7 @@ index 482a76a7e..87b83986d 100644
      if (reinterpret_cast<uintptr_t>(addr) < 0x1'0000'0000ULL) {
        Result = Get32BitAllocator()->Munmap(addr, length);
        if (FEX::HLE::HasSyscallError(Result)) {
-@@ -423,6 +670,7 @@ uint64_t SyscallHandler::GuestMunmap(bool Is64Bit, FEXCore::Core::InternalThread
+@@ -424,6 +671,7 @@ uint64_t SyscallHandler::GuestMunmap(bool Is64Bit, FEXCore::Core::InternalThread
          return -errno;
        }
      }
@@ -335,7 +335,7 @@ index 482a76a7e..87b83986d 100644
      TrackMunmap(Thread, addr, length);
      PendingResourceDeletion = VMATracking.HasPendingResourceDeletions();
    }
-@@ -442,14 +690,36 @@ uint64_t SyscallHandler::GuestMremap(bool Is64Bit, FEXCore::Core::InternalThread
+@@ -443,14 +691,36 @@ uint64_t SyscallHandler::GuestMremap(bool Is64Bit, FEXCore::Core::InternalThread
  
    {
      auto lk = FEXCore::GuardSignalDeferringSection(VMATracking.Mutex, Thread);
@@ -373,10 +373,11 @@ index 482a76a7e..87b83986d 100644
          return Result;
        }
      }
-@@ -516,38 +786,53 @@ int SyscallHandler::OpenCodeMapFile() {
+@@ -560,39 +830,56 @@ static bool MprotectNeedsCodeInvalidation(FEXCore::Core::InternalThreadState* Th
  
  uint64_t SyscallHandler::GuestMprotect(FEXCore::Core::InternalThreadState* Thread, void* addr, size_t len, int prot) {
    uint64_t Result {};
++  bool NeedsInvalidation = false;
 +  size_t AppliedLength = len;
  
    {
@@ -421,6 +422,7 @@ index 482a76a7e..87b83986d 100644
 +      if (::mprotect(addr, AppliedLength, HostProtForGuest(prot)) == -1) {
 +        return -errno;
        }
++      NeedsInvalidation = MprotectNeedsCodeInvalidation(Thread, VMATracking, Base, AppliedLength, prot);
 +      TrackMprotect(Thread, addr, AppliedLength, prot);
      }
 -    Result = ::mprotect(addr, len, prot);
@@ -433,12 +435,13 @@ index 482a76a7e..87b83986d 100644
        return -errno;
      }
  
+     NeedsInvalidation = MprotectNeedsCodeInvalidation(Thread, VMATracking, reinterpret_cast<uint64_t>(addr), len, prot);
      TrackMprotect(Thread, addr, len, prot);
 +#endif
    }
  
 -  InvalidateCodeRangeIfNecessary(Thread, reinterpret_cast<uint64_t>(addr), len, false);
-+  if (AppliedLength) {
++  if (AppliedLength && NeedsInvalidation) {
 +    InvalidateCodeRangeIfNecessary(Thread, reinterpret_cast<uint64_t>(addr), AppliedLength, false);
 +  }
 +  if (FEX::HLE::HasSyscallError(Result)) {
@@ -447,7 +450,7 @@ index 482a76a7e..87b83986d 100644
  
    // Prepare for delayed code cache load after ld/Wine is done applying relocations.
    // Hooking into mprotect is a reliable heuristic that matches behavior of ld (for ELF) and Wine (for PE).
-@@ -582,6 +867,48 @@ uint64_t SyscallHandler::GuestMprotect(FEXCore::Core::InternalThreadState* Threa
+@@ -627,6 +914,48 @@ uint64_t SyscallHandler::GuestMprotect(FEXCore::Core::InternalThreadState* Threa
    return Result;
  }
  
@@ -496,7 +499,7 @@ index 482a76a7e..87b83986d 100644
  uint64_t SyscallHandler::GuestShmat(bool Is64Bit, FEXCore::Core::InternalThreadState* Thread, int shmid, const void* shmaddr, int shmflg) {
  #if defined(__ANDROID__)
    return -ENOSYS;
-@@ -700,6 +1027,12 @@ SyscallHandler::TrackMmap(FEXCore::Core::InternalThreadState* Thread, uint64_t a
+@@ -745,6 +1074,12 @@ SyscallHandler::TrackMmap(FEXCore::Core::InternalThreadState* Thread, uint64_t a
      char Tmp[PATH_MAX];
      auto PathLength = FEX::get_fdpath(fd, Tmp);
  

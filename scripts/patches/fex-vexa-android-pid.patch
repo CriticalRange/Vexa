@@ -1,7 +1,7 @@
-diff --git b/FEXHeaderUtils/FEXHeaderUtils/Syscalls.h a/FEXHeaderUtils/FEXHeaderUtils/Syscalls.h
-index dae3d3bcc..afdd9b978 100644
---- b/FEXHeaderUtils/FEXHeaderUtils/Syscalls.h
-+++ a/FEXHeaderUtils/FEXHeaderUtils/Syscalls.h
+diff --git a/FEXHeaderUtils/FEXHeaderUtils/Syscalls.h b/FEXHeaderUtils/FEXHeaderUtils/Syscalls.h
+index dae3d3bcc266845834c2ab720431ae1f99f7cd60..afdd9b978e756f13c609e00384d200bdc883894c 100644
+--- a/FEXHeaderUtils/FEXHeaderUtils/Syscalls.h
++++ b/FEXHeaderUtils/FEXHeaderUtils/Syscalls.h
 @@ -61,6 +61,15 @@ inline int32_t getcpu(uint32_t* cpu, uint32_t* node) {
  #endif
  }
@@ -18,19 +18,20 @@ index dae3d3bcc..afdd9b978 100644
  inline int32_t gettid() {
  #if defined(HAS_SYSCALL_GETTID) && HAS_SYSCALL_GETTID
    return ::gettid();
-diff --git b/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp a/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
-index 7152cd1a0..270d9bdcf 100644
---- b/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
-+++ a/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
-@@ -15,6 +15,7 @@ $end_info$
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
+index 87d2c74bd5b8574dfc8140fd7725c8004290f39d..2e8310dbc90c8cca8d2108c2c41ad53ea25bfda2 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
+@@ -15,6 +15,8 @@ $end_info$
  #if defined(__ANDROID__)
  #include "LinuxSyscalls/AndroidRootFSOpen.h"
  #endif
 +#include "LinuxSyscalls/VexaShmPath.h"
++#include "LinuxSyscalls/VexaTmpPath.h"
  #include "LinuxSyscalls/EmulatedFiles/EmulatedFiles.h"
  #include "LinuxSyscalls/Syscalls.h"
  #include "LinuxSyscalls/x64/Syscalls.h"
-@@ -56,40 +57,80 @@ $end_info$
+@@ -56,40 +58,80 @@ $end_info$
  // VEXA_FIXES: Android compatibility helper for close_range().
  // VEXA_FIXES: On Android we must preserve FEX-owned FDs while still honoring guest intent
  // VEXA_FIXES: to close broad FD ranges. This closes non-tracked FDs and skips tracked ones.
@@ -128,7 +129,7 @@ index 7152cd1a0..270d9bdcf 100644
    return 0;
  }
  
-@@ -97,7 +138,7 @@ namespace FEX::HLE {
+@@ -97,7 +139,7 @@ namespace FEX::HLE {
  // VEXA_FIXES: Android compatibility shim for openat2.
  // VEXA_FIXES: Some Android policies trap openat2 (SIGSYS). For Android we emulate
  // VEXA_FIXES: supported openat2 behavior with openat and preserve key validations.
@@ -137,7 +138,7 @@ index 7152cd1a0..270d9bdcf 100644
  #if defined(__ANDROID__)
    (void)usize;
  
-@@ -116,7 +157,10 @@ static int OpenAt2Compat(int dirfd, const char* path, const open_how* how, size_
+@@ -116,7 +158,10 @@ static int OpenAt2Compat(int dirfd, const char* path, const open_how* how, size_
  
    const mode_t mode = static_cast<mode_t>(how->mode & 07777);
    if (how->resolve & RESOLVE_IN_ROOT) {
@@ -149,7 +150,7 @@ index 7152cd1a0..270d9bdcf 100644
    }
    return static_cast<int>(::syscall(SYSCALL_DEF(openat), dirfd, path, static_cast<int>(how->flags), mode));
  #else
-@@ -124,6 +168,19 @@ static int OpenAt2Compat(int dirfd, const char* path, const open_how* how, size_
+@@ -124,6 +169,19 @@ static int OpenAt2Compat(int dirfd, const char* path, const open_how* how, size_
  #endif
  }
  
@@ -169,7 +170,7 @@ index 7152cd1a0..270d9bdcf 100644
  
  
  bool FileManager::RootFSPathExists(const char* Filepath) const {
-@@ -320,6 +377,19 @@ FileManager::FileManager(FEXCore::Context::Context* ctx)
+@@ -323,6 +381,19 @@ FileManager::FileManager(FEXCore::Context::Context* ctx)
      }
    }
  
@@ -189,7 +190,7 @@ index 7152cd1a0..270d9bdcf 100644
    fextl::unordered_map<fextl::string, ThunkDBObject> ThunkDB;
    LoadThunkDatabase(ThunkDB, true);
    LoadThunkDatabase(ThunkDB, false);
-@@ -419,9 +489,22 @@ FileManager::FileManager(FEXCore::Context::Context* ctx)
+@@ -422,12 +493,25 @@ FileManager::FileManager(FEXCore::Context::Context* ctx)
      }
    }
  
@@ -206,13 +207,16 @@ index 7152cd1a0..270d9bdcf 100644
 +
    // Keep an fd open for /proc, to bypass chroot-style sandboxes
    ProcFD = open("/proc", O_RDONLY | O_CLOEXEC);
+ #if defined(__ANDROID__)
+   ProcFD = MoveFDOutOfGuestRange(ProcFD);
+ #endif
    if (ProcFD != -1) {
 +    // Guest close-all sweeps must not take FEX's /proc descriptor with them.
 +    TrackFEXFD(ProcFD);
      // Track the st_dev of /proc, to check for inode equality
      struct stat Buffer;
      auto Result = fstat(ProcFD, &Buffer);
-@@ -432,10 +515,13 @@ FileManager::FileManager(FEXCore::Context::Context* ctx)
+@@ -438,10 +522,13 @@ FileManager::FileManager(FEXCore::Context::Context* ctx)
      LogMan::Msg::EFmt("Couldn't open `/proc`. Is ProcFS mounted? FEX won't be able to track FD conflicts");
    }
  
@@ -227,7 +231,7 @@ index 7152cd1a0..270d9bdcf 100644
    close(RootFSFD);
  }
  
-@@ -580,11 +666,16 @@ FileManager::GetEmulatedFDPath(int dirfd, const char* pathname, bool FollowSymli
+@@ -586,11 +673,16 @@ FileManager::GetEmulatedFDPath(int dirfd, const char* pathname, bool FollowSymli
      dirfd = AT_FDCWD;
    }
  
@@ -245,7 +249,7 @@ index 7152cd1a0..270d9bdcf 100644
      const std::filesystem::path Relative {pathname};
      // Do not collapse '..' across a symlink; leave those paths to the kernel.
      const bool HasParent = std::any_of(Relative.begin(), Relative.end(),
-@@ -604,7 +695,7 @@ FileManager::GetEmulatedFDPath(int dirfd, const char* pathname, bool FollowSymli
+@@ -610,7 +702,7 @@ FileManager::GetEmulatedFDPath(int dirfd, const char* pathname, bool FollowSymli
    // VEXA_FIXES: Some guests probe library names through openat with a non-AT_FDCWD
    // dirfd (eg /proc) and a relative filename (eg "SDL3.so").
    // Resolve "dirfd + relative" and match overlays before the generic early-return.
@@ -254,7 +258,7 @@ index 7152cd1a0..270d9bdcf 100644
      char DirPath[PATH_MAX + 1] {};
      const auto DirLen = FEX::get_fdpath(dirfd, DirPath);
      if (DirLen > 0) {
-@@ -705,6 +796,19 @@ FileManager::GetEmulatedFDPath(int dirfd, const char* pathname, bool FollowSymli
+@@ -711,6 +803,19 @@ FileManager::GetEmulatedFDPath(int dirfd, const char* pathname, bool FollowSymli
    return EmulatedFDPathResult {RootFSFD, &SubPath[1]};
  }
  
@@ -274,7 +278,7 @@ index 7152cd1a0..270d9bdcf 100644
  ///< Returns true if the pathname is self and symlink flags are set NOFOLLOW.
  bool FileManager::IsSelfNoFollow(const char* Pathname, int flags) const {
    const bool Follow = (flags & AT_SYMLINK_NOFOLLOW) == 0;
-@@ -717,8 +821,10 @@ bool FileManager::IsSelfNoFollow(const char* Pathname, int flags) const {
+@@ -723,8 +828,10 @@ bool FileManager::IsSelfNoFollow(const char* Pathname, int flags) const {
      return false;
    }
  
@@ -286,7 +290,7 @@ index 7152cd1a0..270d9bdcf 100644
  
    return strcmp(Pathname, "/proc/self/exe") == 0 || strcmp(Pathname, "/proc/thread-self/exe") == 0 || strcmp(Pathname, PidSelfPath) == 0;
  }
-@@ -728,10 +834,12 @@ std::optional<std::string_view> FileManager::GetSelf(const char* Pathname) const
+@@ -734,10 +841,12 @@ std::optional<std::string_view> FileManager::GetSelf(const char* Pathname) const
      return std::nullopt;
    }
  
@@ -301,7 +305,7 @@ index 7152cd1a0..270d9bdcf 100644
      return Filename();
    }
  
-@@ -784,6 +892,8 @@ bool FileManager::ReplaceEmuFd(int fd, int flags, uint32_t mode) {
+@@ -790,6 +899,8 @@ bool FileManager::ReplaceEmuFd(int fd, int flags, uint32_t mode) {
  }
  
  uint64_t FileManager::Open(const char* pathname, int flags, uint32_t mode) {
@@ -310,7 +314,7 @@ index 7152cd1a0..270d9bdcf 100644
    auto NewPath = GetSelf(pathname);
    const char* SelfPath = NewPath ? NewPath->data() : nullptr;
    int fd = -1;
-@@ -797,7 +907,7 @@ uint64_t FileManager::Open(const char* pathname, int flags, uint32_t mode) {
+@@ -803,7 +914,7 @@ uint64_t FileManager::Open(const char* pathname, int flags, uint32_t mode) {
          .mode = (flags & (O_CREAT | O_TMPFILE)) ? mode & 07777 : 0, // openat2() is stricter about this
          .resolve = (Path.FD == AT_FDCWD) ? 0u : RESOLVE_IN_ROOT,    // AT_FDCWD means it's a thunk and not via RootFS
        };
@@ -319,7 +323,7 @@ index 7152cd1a0..270d9bdcf 100644
  
        if (fd == -1 && errno == EXDEV) {
          // This means a magic symlink (/proc/foo) was involved. In this case we
-@@ -971,35 +1081,7 @@ uint64_t FileManager::FAccessat2(int dirfd, const char* pathname, int mode, int
+@@ -996,35 +1107,7 @@ uint64_t FileManager::FAccessat2(int dirfd, const char* pathname, int mode, int
  }
  
  uint64_t FileManager::Readlink(const char* pathname, char* buf, size_t bufsiz) {
@@ -356,7 +360,7 @@ index 7152cd1a0..270d9bdcf 100644
  }
  
  uint64_t FileManager::Chmod(const char* pathname, mode_t mode) {
-@@ -1050,8 +1132,13 @@ uint64_t FileManager::Readlinkat(int dirfd, const char* pathname, char* buf, siz
+@@ -1075,8 +1158,13 @@ uint64_t FileManager::Readlinkat(int dirfd, const char* pathname, char* buf, siz
      }
    }
  
@@ -371,7 +375,7 @@ index 7152cd1a0..270d9bdcf 100644
  
    if (Path == "/proc/self/exe" || Path == "/proc/thread-self/exe" || Path == PidSelfPath) {
      const auto& App = Filename();
-@@ -1082,6 +1169,8 @@ uint64_t FileManager::Readlinkat(int dirfd, const char* pathname, char* buf, siz
+@@ -1107,6 +1195,8 @@ uint64_t FileManager::Readlinkat(int dirfd, const char* pathname, char* buf, siz
  }
  
  uint64_t FileManager::Openat([[maybe_unused]] int dirfs, const char* pathname, int flags, uint32_t mode) {
@@ -380,7 +384,7 @@ index 7152cd1a0..270d9bdcf 100644
    auto NewPath = GetSelf(pathname);
    const char* SelfPath = NewPath ? NewPath->data() : nullptr;
  
-@@ -1096,7 +1185,7 @@ uint64_t FileManager::Openat([[maybe_unused]] int dirfs, const char* pathname, i
+@@ -1121,7 +1211,7 @@ uint64_t FileManager::Openat([[maybe_unused]] int dirfs, const char* pathname, i
          .mode = (flags & (O_CREAT | O_TMPFILE)) ? mode & 07777 : 0, // openat2() is stricter about this,
          .resolve = (Path.FD == AT_FDCWD) ? 0u : RESOLVE_IN_ROOT,    // AT_FDCWD means it's a thunk and not via RootFS
        };
@@ -389,7 +393,7 @@ index 7152cd1a0..270d9bdcf 100644
        if (fd == -1 && errno == EXDEV) {
          // This means a magic symlink (/proc/foo) was involved. In this case we
          // just punt and do the access without RESOLVE_IN_ROOT.
-@@ -1118,6 +1207,9 @@ uint64_t FileManager::Openat([[maybe_unused]] int dirfs, const char* pathname, i
+@@ -1148,6 +1238,9 @@ uint64_t FileManager::Openat([[maybe_unused]] int dirfs, const char* pathname, i
  }
  
  uint64_t FileManager::Openat2(int dirfs, const char* pathname, FEX::HLE::open_how* how, size_t usize) {
@@ -399,7 +403,7 @@ index 7152cd1a0..270d9bdcf 100644
    auto NewPath = GetSelf(pathname);
    const char* SelfPath = NewPath ? NewPath->data() : nullptr;
  
-@@ -1132,23 +1224,23 @@ uint64_t FileManager::Openat2(int dirfs, const char* pathname, FEX::HLE::open_ho
+@@ -1162,23 +1255,28 @@ uint64_t FileManager::Openat2(int dirfs, const char* pathname, FEX::HLE::open_ho
        if (Path.FD != AT_FDCWD) {
          LocalHow.resolve |= RESOLVE_IN_ROOT;
        }
@@ -423,14 +427,19 @@ index 7152cd1a0..270d9bdcf 100644
      ReplaceEmuFd(fd, how->flags, how->mode);
    } else {
 -    fd = OpenAt2Compat(dirfs, SelfPath, how, usize);
++    // Creation and write-only opens skip the rootfs lookup above, but must land where reads will look.
++    const auto tmpPath = how->resolve == 0 ? VexaPrivateTmpPath(pathname) : std::string {};
++    if (!tmpPath.empty()) {
++      return OpenInRootFS(AT_FDCWD, tmpPath.c_str(), how, usize);
++    }
 +    fd = OpenInRootFS(dirfs, SelfPath, how, usize);
    }
  
    return fd;
-diff --git b/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp a/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp
-index 7b0e9f91c..9c7f981d3 100644
---- b/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp
-+++ a/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp
+index 7b0e9f91cbb480862cc2beb1a6a253ff120e87ef..9c7f981d362f7acefee200ca7b26966dd9bf382e 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp
 @@ -129,7 +129,23 @@ uint64_t SeccompEmulator::Handle(FEXCore::Core::CpuStateFrame* Frame, uint32_t O
  
    switch (Op) {
@@ -497,11 +506,11 @@ index 7b0e9f91c..9c7f981d3 100644
    // Don't interrupt me while I'm jitting.
    auto lk = FEXCore::MaskSignalsAndLockMutex(FilterMutex);
  
-diff --git b/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.cpp a/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.cpp
-index 516160ef1..03572d323 100644
---- b/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.cpp
-+++ a/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.cpp
-@@ -64,6 +64,16 @@ void SetEarlyHostSignalHook(EarlyHostSignalHook Hook) {
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.cpp
+index 26464a6bd61fb9a3a48792e82d0a1bb0e02a4da0..3cd88384f3b4e99c8d34627fd344a7a095da72b2 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/SignalDelegator.cpp
+@@ -70,6 +70,16 @@ void SetEarlyHostSignalHook(EarlyHostSignalHook Hook) {
    EarlyHostSignalHookPtr.store(Hook, std::memory_order_release);
  }
  
@@ -518,7 +527,7 @@ index 516160ef1..03572d323 100644
  static FEX::HLE::ThreadStateObject* GetThreadFromAltStack(const stack_t& alt_stack) {
    // The thread object lives just before the alt-stack begin.
    FEX::HLE::ThreadStateObject* ThreadObject {};
-@@ -92,50 +102,141 @@ static bool HostAltStackUsable(const ucontext_t* Context) {
+@@ -98,50 +108,141 @@ static bool HostAltStackUsable(const ucontext_t* Context) {
    return true;
  }
  
@@ -680,7 +689,7 @@ index 516160ef1..03572d323 100644
  }
  
  // Returns false when the previous disposition is SIG_DFL (caller should reraise).
-@@ -158,30 +259,82 @@ static bool ForwardToPreviousHandler(int Signal, siginfo_t* Info, void* UContext
+@@ -164,30 +265,82 @@ static bool ForwardToPreviousHandler(int Signal, siginfo_t* Info, void* UContext
    return true;
  }
  
@@ -774,7 +783,7 @@ index 516160ef1..03572d323 100644
      ReraiseDefault(Signal);
      return;
    }
-@@ -725,7 +878,8 @@ bool SignalDelegator::HandleFrontendSIGSEGV(FEXCore::Core::InternalThreadState*
+@@ -842,7 +995,8 @@ bool SignalDelegator::HandleFrontendSIGSEGV(FEXCore::Core::InternalThreadState*
    auto SigInfo = *static_cast<siginfo_t*>(Info);
  
    if (FaultSafeUserMemAccess::TryHandleSafeFault(Signal, SigInfo, UContext)) {
@@ -784,7 +793,7 @@ index 516160ef1..03572d323 100644
    }
  
  #ifdef ARCHITECTURE_arm64
-@@ -889,7 +1043,7 @@ void SignalDelegator::HandleGuestSignal(FEX::HLE::ThreadStateObject* ThreadObjec
+@@ -1016,7 +1170,7 @@ void SignalDelegator::HandleGuestSignal(FEX::HLE::ThreadStateObject* ThreadObjec
        // If the signal wasn't sent by the kernel then we need to reraise it.
        // This is necessary since returning from this signal handler now might just continue executing.
        // eg: If sent from tgkill then the signal gets dropped and returns.
@@ -793,7 +802,7 @@ index 516160ef1..03572d323 100644
      }
    } else {
      Handler.OldAction.handler(Signal);
-@@ -1141,6 +1295,30 @@ SignalDelegator::SignalDelegator(FEXCore::Context::Context* _CTX, const std::str
+@@ -1268,6 +1422,30 @@ SignalDelegator::SignalDelegator(FEXCore::Context::Context* _CTX, const std::str
      const auto Result = FEXCore::ArchHelpers::Arm64::HandleUnalignedAccess(Thread, Delegator->GetUnalignedHandlerType(), PC,
                                                                             ArchHelpers::Context::GetArmGPRs(ucontext));
      ArchHelpers::Context::SetPc(ucontext, PC + Result.value_or(0));
@@ -824,7 +833,7 @@ index 516160ef1..03572d323 100644
      return Result.has_value();
    };
  
-@@ -1192,7 +1370,7 @@ void SignalDelegator::RegisterTLSState(FEX::HLE::ThreadStateObject* Thread) {
+@@ -1351,7 +1529,7 @@ void SignalDelegator::RegisterTLSState(FEX::HLE::ThreadStateObject* Thread) {
    if (Result == -1) {
      LogMan::Msg::EFmt("Failed to install alternative signal stack {}", strerror(errno));
    } else {
@@ -833,7 +842,7 @@ index 516160ef1..03572d323 100644
    }
  
    // Get the current host signal mask
-@@ -1206,11 +1384,8 @@ void SignalDelegator::RegisterTLSState(FEX::HLE::ThreadStateObject* Thread) {
+@@ -1365,11 +1543,8 @@ void SignalDelegator::RegisterTLSState(FEX::HLE::ThreadStateObject* Thread) {
  }
  
  void SignalDelegator::UninstallTLSState(FEX::HLE::ThreadStateObject* Thread) {
@@ -847,7 +856,7 @@ index 516160ef1..03572d323 100644
    stack_t altstack {};
    altstack.ss_flags = SS_DISABLE;
  
-@@ -1220,9 +1395,33 @@ void SignalDelegator::UninstallTLSState(FEX::HLE::ThreadStateObject* Thread) {
+@@ -1379,9 +1554,33 @@ void SignalDelegator::UninstallTLSState(FEX::HLE::ThreadStateObject* Thread) {
      LogMan::Msg::EFmt("Failed to uninstall alternative signal stack {}", strerror(errno));
    }
  
@@ -881,10 +890,10 @@ index 516160ef1..03572d323 100644
  void SignalDelegator::FrontendRegisterHostSignalHandler(int Signal, bool Required) {
    // Linux signal handlers are per-process rather than per thread
    // Multiple threads could be calling in to this
-diff --git b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp
-index fa6987f21..3847b4cc9 100644
---- b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp
-+++ a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp
+index e1ec186122f3a8b060e3efe272979fcb176fede5..f178070de9d831729cacc87832e2b6766126d00c 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp
 @@ -236,10 +236,27 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
  
    fextl::string ShebangInterpreter {};
@@ -1006,10 +1015,10 @@ index fa6987f21..3847b4cc9 100644
    // Grab the return address which will be inside the JIT.
    const uint64_t JITPC = reinterpret_cast<uint64_t>(__builtin_extract_return_addr(__builtin_return_address(0)));
    const auto Is64Bit = Is64BitMode();
-diff --git b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Thread.cpp a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Thread.cpp
-index 87c9f02f0..9794b0f41 100644
---- b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Thread.cpp
-+++ a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Thread.cpp
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Thread.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Thread.cpp
+index 87c9f02f0c7765a02e4c98e868cfb5c027ddbb5f..9794b0f41f27a6ff117371377e23f0aaa326d8fa 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Thread.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Thread.cpp
 @@ -25,6 +25,7 @@ $end_info$
  
  #include <FEXHeaderUtils/Syscalls.h>
@@ -1198,10 +1207,10 @@ index 87c9f02f0..9794b0f41 100644
      if (Vexa_ReportGuestExit) {
        Vexa_ReportGuestExit(status);
      }
-diff --git b/Source/Tools/LinuxEmulation/LinuxSyscalls/ThreadManager.cpp a/Source/Tools/LinuxEmulation/LinuxSyscalls/ThreadManager.cpp
-index c82ff1728..4363d65c8 100644
---- b/Source/Tools/LinuxEmulation/LinuxSyscalls/ThreadManager.cpp
-+++ a/Source/Tools/LinuxEmulation/LinuxSyscalls/ThreadManager.cpp
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/ThreadManager.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/ThreadManager.cpp
+index c82ff17285652bc0a962396ab6ad4d428885c2a5..4363d65c813457c9975f0ec377a100ccd8a41afb 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/ThreadManager.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/ThreadManager.cpp
 @@ -14,7 +14,10 @@
  #include <sys/mman.h>
  #include <sys/personality.h>

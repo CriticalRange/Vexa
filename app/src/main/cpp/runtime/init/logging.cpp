@@ -30,7 +30,15 @@ namespace {
             ::close(g_fex_log_fd);
             g_fex_log_fd = -1;
         }
-        g_fex_log_fd = ::open(logPath.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        g_fex_log_fd = ::open(logPath.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
+        // Keep it above the numbers guests redirect to (exec 3>file, dup2).
+        if (g_fex_log_fd >= 0) {
+            const int high = ::fcntl(g_fex_log_fd, F_DUPFD_CLOEXEC, 1024);
+            if (high >= 0) {
+                ::close(g_fex_log_fd);
+                g_fex_log_fd = high;
+            }
+        }
         return g_fex_log_fd >= 0;
     }
 

@@ -144,6 +144,9 @@ namespace Vexa::Runtime::Init {
                     "/usr/lib/i386-linux-gnu/libGL.so.1",
                     "/usr/lib/i386-linux-gnu/libGL.so.1.2.0",
                     "/usr/lib/i386-linux-gnu/libGL.so.1.7.0",
+                    // glvnd keeps the core entry points in libOpenGL, which libGLU links to.
+                    "@PREFIX_LIB@/libOpenGL.so.0",
+                    "/usr/lib/i386-linux-gnu/libOpenGL.so.0",
                     "/proc/libGL.so",
                     "/proc/libGL.so.1",
             };
@@ -406,6 +409,18 @@ namespace Vexa::Runtime::Init {
         // compiles its keymap from a string, so the directory can be empty.
         std::error_code xkb_dir_error;
         std::filesystem::create_directories(paths.rootfs + "/usr/share/X11/xkb", xkb_dir_error);
+        // Android gives apps neither /tmp nor /dev/shm, so FEX maps both into the
+        // rootfs. Proton creates them before it starts; native guests need them
+        // too (POSIX semaphores, shared memory and temporary files).
+        for (const auto *directory : {"/tmp", "/dev/shm"}) {
+            const auto path = paths.rootfs + directory;
+            std::error_code directoryError;
+            std::filesystem::create_directories(path, directoryError);
+            if (directoryError || ::access(path.c_str(), W_OK | X_OK) != 0) {
+                VEXA_LOGW(env, "FEX", "Guest temporary directory unavailable",
+                          Vexa::Log::AddFields({Vexa::Log::F("path", path)}).c_str());
+            }
+        }
         FEXCore::Config::Set(FEXCore::Config::CONFIG_ROOTFS, paths.rootfs);
         FEXCore::Config::Set(FEXCore::Config::CONFIG_THUNKHOSTLIBS, paths.thunkHost);
         FEXCore::Config::Set(FEXCore::Config::CONFIG_THUNKGUESTLIBS, paths.thunkGuest);
@@ -434,6 +449,14 @@ namespace Vexa::Runtime::Init {
             FEXCore::Config::Set(FEXCore::Config::CONFIG_DISKCACHEPATH, std::string(cacheDir) + "/");
         }
         VEXA_LOGI(env, "FEX", diskCacheEnabled ? "JIT disk cache enabled" : "JIT disk cache disabled", "{}");
+
+        // The L2 block cache works on Android but stays opt-in: it commits up to
+        // 128 MiB per guest thread, and the dispatcher already finds nearly
+        // every block in L1.
+        const char *l2Control = ::getenv("VEXA_FEX_L2_CACHE");
+        if (l2Control && (std::string_view(l2Control) == "1" || std::string_view(l2Control) == "0")) {
+            FEXCore::Config::Set(FEXCore::Config::CONFIG_DISABLEL2CACHE, *l2Control == '1' ? "0" : "1");
+        }
 
         FEXCore::Config::SetConfigDirectory(cfgRoot + "/", false);
         FEXCore::Config::SetConfigDirectory(cfgRoot + "/", true);

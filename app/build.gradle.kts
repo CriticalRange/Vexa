@@ -17,7 +17,6 @@ ktlint {
 val thirdPartyDir = rootProject.file("third_party")
 
 val shadercDir = thirdPartyDir.resolve("shaderc")
-val rapidJsonDir = rootProject.file("third_party/rapidjson/include/rapidjson")
 val spirvCrossDir = thirdPartyDir.resolve("spirv-cross")
 val sdl3Prefix = thirdPartyDir.resolve("install-android-arm64/sdl3")
 val sdl3ImagePrefix = thirdPartyDir.resolve("install-android-arm64/sdl3_image")
@@ -28,6 +27,11 @@ val spirvCrossCommit = "bf6bb5ce3c9fb141127a7d3289ebaaef86d3b065"
 val sdl3Commit = "48045fae0bb210f1828f1304022d5fb88986d736"
 val sdl3ImageCommit = "d78dd65454f442bfdbc373201165f1ef579484ab"
 val sdl2Commit = "5d249570393f7a37e037abf22cd6012a4cc56a71"
+val rapidJsonCommit = "297637bc0a0f00dc504dbc1a47ebdaa577f8ae19"
+// Headers for the OpenAL thunk. The matching libopenal.so (OpenAL Soft 1.13, OpenSL backend) is in
+// assets/runtime/thunks/host.
+val openAlDir = thirdPartyDir.resolve("openal-soft-android")
+val openAlCommit = "60e7d26308c8535813b9dd18bb97902132e4a543"
 val isWindowsHost = System.getProperty("os.name").lowercase().contains("windows")
 
 fun localProperty(name: String): String? {
@@ -182,6 +186,15 @@ val ensureThirdPartySources by tasks.registering {
             }
         }
 
+        fun gitHead(dir: File): String {
+            val out = providers.exec {
+                workingDir = dir
+                commandLine("git", "rev-parse", "--verify", "--quiet", "HEAD")
+                isIgnoreExitValue = true
+            }
+            return if (out.result.get().exitValue == 0) out.standardOutput.asText.get().trim() else ""
+        }
+
         fun ensureRepo(
             name: String,
             url: String,
@@ -190,16 +203,21 @@ val ensureThirdPartySources by tasks.registering {
         ) {
             val dir = thirdPartyDir.resolve(name)
             if (!dir.resolve(".git").exists()) {
-                run("git", "clone", url, dir.absolutePath)
+                dir.mkdirs()
+                run("git", "init", "--quiet", cwd = dir)
+                run("git", "remote", "add", "origin", url, cwd = dir)
             }
 
             if (gitStatusPorcelain(dir).isNotEmpty()) {
                 throw GradleException("dirty repo: ${dir.absolutePath}")
             }
 
-            // A failed fetch is fine when the pinned commit is already in the local clone.
-            run("git", "fetch", "--force", "origin", commit, cwd = dir, ignoreExit = true)
-            run("git", "checkout", "--detach", commit, cwd = dir)
+            // Only go to the network when the pin moved: this task runs in every build.
+            if (gitHead(dir) != commit) {
+                // A failed fetch is fine when the pinned commit is already in the local clone.
+                run("git", "fetch", "--force", "--depth", "1", "origin", commit, cwd = dir, ignoreExit = true)
+                run("git", "checkout", "--detach", commit, cwd = dir)
+            }
 
             if (updateSubmodules && dir.resolve(".gitmodules").exists()) {
                 run("git", "submodule", "update", "--init", "--recursive", cwd = dir)
@@ -210,28 +228,8 @@ val ensureThirdPartySources by tasks.registering {
             thirdPartyDir.mkdirs()
         }
 
-        if (isDirtyRepo(rapidJsonDir)) {
-            throw GradleException("dirt repo: ${rapidJsonDir.absolutePath}")
-        }
-
-        // RapidJSON
-        if (!rapidJsonDir.exists()) {
-            logger.lifecycle("RapidJSON not found at ${rapidJsonDir.path}, fetching via git submodule...")
-            val rc = run(
-                "git",
-                "submodule",
-                "update",
-                "--init",
-                "--depth",
-                "1",
-                "third_party/rapidjson"
-            )
-            if (rc != 0 || !rapidJsonDir.exists()) {
-                throw GradleException(
-                    "Failed to fetch RapidJSON. Run: git submodule update --init --depth 1 third_party/rapidjson"
-                )
-            }
-        }
+        ensureRepo("rapidjson", "https://github.com/Tencent/rapidjson.git", rapidJsonCommit)
+        ensureRepo("openal-soft-android", "https://github.com/AerialX/openal-soft-android.git", openAlCommit)
 
         // shaderc is only required when the GL host translates desktop GLSL at runtime.
         if (buildThunks.get() == "ON" && enableRuntimeShaderTranslator.get() == "ON") {
@@ -293,6 +291,10 @@ val buildAndroidSDL3 by tasks.registering(org.gradle.api.tasks.Exec::class) {
     description = "Builds the Android SDL3 runtime used by the SDL3 host thunk."
     onlyIf { buildThunks.get() == "ON" }
     dependsOn(ensureThirdPartySources)
+    inputs.property("commit", sdl3Commit)
+    inputs.property("ndk", ndkToolchain)
+    inputs.file(rootProject.file("scripts/build_android_sdl3.sh"))
+    outputs.dir(sdl3Prefix)
     workingDir = rootProject.rootDir
     environment("Path", hostBuildPath())
     environment("PATH", hostBuildPath())
@@ -308,6 +310,10 @@ val buildAndroidSDL3Image by tasks.registering(org.gradle.api.tasks.Exec::class)
     description = "Builds SDL3_image for the Android SDL3 host thunk."
     onlyIf { buildThunks.get() == "ON" }
     dependsOn(buildAndroidSDL3)
+    inputs.property("commits", listOf(sdl3Commit, sdl3ImageCommit))
+    inputs.property("ndk", ndkToolchain)
+    inputs.file(rootProject.file("scripts/build_android_sdl3_image.sh"))
+    outputs.dir(sdl3ImagePrefix)
     workingDir = rootProject.rootDir
     environment("Path", hostBuildPath())
     environment("PATH", hostBuildPath())
@@ -319,8 +325,31 @@ val buildAndroidSDL3Image by tasks.registering(org.gradle.api.tasks.Exec::class)
     )
 }
 
+val prepareOpenAL by tasks.registering {
+    group = "build setup"
+    description = "Copies the packaged libopenal.so into jniLibs, which is not tracked by git."
+    val source = file("src/main/assets/runtime/thunks/host/libopenal.so")
+    val target = file("src/main/jniLibs/arm64-v8a/libopenal.so")
+    inputs.file(source)
+    outputs.file(target)
+    doLast {
+        target.parentFile.mkdirs()
+        source.copyTo(target, overwrite = true)
+    }
+}
+
+val prepareAmd64Sysroot by tasks.registering(Exec::class) {
+    group = "build setup"
+    description = "Downloads the pinned-by-index Ubuntu x86-64 sysroot used to build the guest thunks."
+    onlyIf { buildThunks.get() == "ON" }
+    inputs.file(rootProject.file("guest-tests/graphics/stage_rootfs.py"))
+    outputs.file(rootProject.file("guest-tests/graphics/rootfs/.vexa-rootfs-ready"))
+    commandLine(pythonExe, rootProject.file("guest-tests/graphics/stage_rootfs.py").absolutePath)
+}
+
 val prepareI386Sysroot by tasks.registering(Exec::class) {
     group = "build setup"
+    dependsOn(prepareAmd64Sysroot)
     onlyIf { buildThunks.get() == "ON" && build32BitThunks.get() == "ON" }
     inputs.file(rootProject.file("guest-tests/graphics/stage_i386_sysroot.py"))
     outputs.file(rootProject.file("guest-tests/graphics/rootfs/lib/ld-linux.so.2"))
@@ -331,26 +360,31 @@ val prepareI386Sysroot by tasks.registering(Exec::class) {
 val buildAlsaBridge by tasks.registering(Exec::class) {
     group = "build setup"
     onlyIf { buildThunks.get() == "ON" }
-    inputs.files(rootProject.fileTree("guest-tests/audio") { include("*.c", "build_alsa_bridge.py") })
+    inputs.files(rootProject.fileTree("guest-tests/audio") { include("*.c", "*.version", "build_alsa_bridge.py") })
     outputs.file(rootProject.file("guest-tests/audio/libasound.so.2"))
     commandLine(pythonExe, rootProject.file("guest-tests/audio/build_alsa_bridge.py").absolutePath)
 }
 
 val buildAmd64X11Shim by tasks.registering(Exec::class) {
     group = "build setup"
+    dependsOn(prepareAmd64Sysroot)
     onlyIf { buildThunks.get() == "ON" }
-    inputs.files(rootProject.fileTree("guest-tests/x11-fake") { include("*.c", "*.h") })
+    inputs.files(rootProject.fileTree("guest-tests/x11-fake") { include("*.c", "*.h", "*.map") })
     inputs.file(rootProject.file("scripts/build_x11_fakes.sh"))
+    outputs.files(rootProject.fileTree("guest-tests/x11-fake") { include("*.so", "*.so.*") })
     outputs.file(rootProject.file("guest-tests/x11-fake/libX11.so.6"))
+    outputs.file(rootProject.file("guest-tests/x11-fake/libxkbcommon-x11.so.0"))
     environment("GUEST_ARCH", "x86_64")
     environment("NDK", cmakePath(File(sdkDirPath, "ndk/29.0.14206865").absolutePath))
     commandLine(if (isWindowsHost) "C:/Program Files/Git/bin/bash.exe" else "bash",
-        rootProject.file("scripts/build_x11_fakes.sh").absolutePath, "libX11.so.6")
+        rootProject.file("scripts/build_x11_fakes.sh").absolutePath)
 }
 
 val buildI386X11Shims by tasks.registering(Exec::class) {
     group = "build setup"
     dependsOn(prepareI386Sysroot)
+    // The amd64 outputs live next to the sources this task reads.
+    mustRunAfter(buildAmd64X11Shim)
     onlyIf { buildThunks.get() == "ON" && build32BitThunks.get() == "ON" }
     inputs.files(rootProject.fileTree("guest-tests/x11-fake") { include("*.c", "*.h") })
     inputs.file(rootProject.file("scripts/build_x11_fakes.sh"))
@@ -361,8 +395,16 @@ val buildI386X11Shims by tasks.registering(Exec::class) {
         rootProject.file("scripts/build_x11_fakes.sh").absolutePath)
 }
 
+val preparePc by tasks.registering(Exec::class) {
+    group = "build setup"
+    description = "Fetches or builds the host tools and names whatever only the user can install."
+    workingDir = rootProject.rootDir
+    commandLine(pythonExe, "scripts/prepare_pc.py", "--fex-root", fexRoot.get(), "--sdk", sdkDirPath)
+}
+
 val verifyFexCompat by tasks.registering(Exec::class) {
     group = "build setup"
+    dependsOn(preparePc)
     description = "Checks the FEX checkout contains the pinned commit (scripts/fex.lock.json) and VEXA patches. " +
         "Release builds (or -PVEXA_STRICT_FEX_PIN=ON) require HEAD to equal the pin with a clean tree."
     workingDir = rootProject.rootDir
@@ -379,6 +421,7 @@ tasks.registering(org.gradle.api.tasks.Exec::class) {
     dependsOn(verifyFexCompat)
     dependsOn(buildAndroidSDL3Image)
     dependsOn(prepareI386Sysroot)
+    dependsOn(prepareAmd64Sysroot)
     workingDir = rootProject.rootDir
     val pkgConfig = File(fexRoot.get(), ".hosttools/pkg-config.cmd")
     val hostPath = hostToolPath()
@@ -435,7 +478,7 @@ tasks.registering(org.gradle.api.tasks.Exec::class) {
             "-DVEXA_SDL3_PREFIX=${cmakePath(sdl3Prefix.absolutePath)}",
             "-DVEXA_SDL2_PREFIX=${cmakePath(sdl2Prefix.absolutePath)}",
             "-DVEXA_SDL3_IMAGE_PREFIX=${cmakePath(sdl3ImagePrefix.absolutePath)}",
-            "-DVEXA_OPENAL_PREFIX=${cmakePath(rootProject.file("third_party/openal-soft-android").absolutePath)}"
+            "-DVEXA_OPENAL_PREFIX=${cmakePath(openAlDir.absolutePath)}"
         )
     }
     commandLine(configureArgs)
@@ -597,8 +640,9 @@ val stageGuestRuntime by tasks.registering(Exec::class) {
 
 val stageSDL3Thunks by tasks.registering(Exec::class) {
     group = "build setup"
-    description = "Stages paired GL/SDL thunk payloads without replacing guest rootfs assets."
+    description = "Stages paired GL/SDL thunk payloads and any guest library the APK still lacks."
     dependsOn(buildFEXCore)
+    dependsOn(prepareAmd64Sysroot)
     dependsOn(buildAmd64X11Shim)
     dependsOn(buildAlsaBridge)
     dependsOn(buildI386X11Shims)
@@ -681,7 +725,7 @@ dependencies {
 // Capture/replay executables are generated from the pinned, patched source.
 val prepareShaderTools by tasks.registering(Exec::class) {
     workingDir(rootProject.projectDir)
-    commandLine("python", "scripts/build_shader_tools.py")
+    commandLine(pythonExe, "scripts/build_shader_tools.py")
     inputs.files(rootProject.file("scripts/build_shader_tools.py"),
         rootProject.file("scripts/fossilize.lock.json"),
         rootProject.file("scripts/patches/fossilize-vexa-cache.patch"))
@@ -689,13 +733,13 @@ val prepareShaderTools by tasks.registering(Exec::class) {
         "src/main/jniLibs/arm64-v8a/libvexashaderreplay.so",
         "src/main/jniLibs/arm64-v8a/libvexashadermerge.so")
 }
-tasks.named("preBuild") { dependsOn(prepareShaderTools) }
+tasks.named("preBuild") { dependsOn(prepareShaderTools, prepareOpenAL) }
 
 // Native texture emulation must be packaged before any game queries Vulkan BC
 // support. Track fork shader/runtime inputs as well as the pinned build recipe.
 val prepareBcnLayer by tasks.registering(Exec::class) {
     workingDir(rootProject.projectDir)
-    commandLine("python", "scripts/build_bcn_layer.py")
+    commandLine(pythonExe, "scripts/build_bcn_layer.py")
     inputs.files(rootProject.file("scripts/build_bcn_layer.py"), rootProject.file("scripts/bcn_layer.lock.json"))
     inputs.file(rootProject.file("scripts/patches/bcn-vexa.patch"))
     inputs.files(rootProject.fileTree("../bcn_layer") {
@@ -704,4 +748,18 @@ val prepareBcnLayer by tasks.registering(Exec::class) {
     outputs.file("src/main/jniLibs/arm64-v8a/libVkLayer_VEXA_bcn.so")
     outputs.dir("src/main/assets/compat/bcn")
 }
-tasks.named("preBuild") { dependsOn(prepareBcnLayer) }
+tasks.named("preBuild") { dependsOn(prepareBcnLayer, preparePc) }
+
+// assembleDebug also installs the result on the attached phone and completes whatever
+// is missing there. Without a phone it only builds. -PVEXA_DEPLOY=OFF skips this step.
+val deployToPhone by tasks.registering(Exec::class) {
+    group = "install"
+    description = "Installs or updates VEXA on the attached phone and checks every part of it."
+    workingDir = rootProject.rootDir
+    commandLine(pythonExe, "scripts/deploy.py")
+    val assemble = provider { tasks.named("assembleDebug").get() }
+    onlyIf("the APK was built") { assemble.get().state.failure == null }
+}
+if (fexSwitch("VEXA_DEPLOY", "ON") == "ON") {
+    tasks.matching { it.name == "assembleDebug" }.configureEach { finalizedBy(deployToPhone) }
+}

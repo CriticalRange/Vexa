@@ -120,7 +120,14 @@ static int al_init(void) {
   if (g_ready) {
     return 1;
   }
-  g_al = dlopen("libopenal.so.1", RTLD_NOW);
+  /* By full path, so that this is always the thunk. The bare soname resolves to
+     the copy a game ships and has already loaded; that OpenAL Soft plays through
+     this very library, and the two would call each other until the stack ends. */
+#ifdef __x86_64__
+  g_al = dlopen("/usr/lib/x86_64-linux-gnu/libopenal.so.1", RTLD_NOW);
+#else
+  g_al = dlopen("/usr/lib/i386-linux-gnu/libopenal.so.1", RTLD_NOW);
+#endif
   if (!g_al) {
     fprintf(stderr, "[VEXA][ALSA] dlopen libopenal.so.1: %s\n", dlerror());
     return 0;
@@ -754,4 +761,73 @@ long snd_pcm_rewind(void* pcm, unsigned long frames) {
   /* OpenAL buffers already submitted cannot be rewound by this bridge.
      Match snd_pcm_rewindable()==0; never claim to have discarded samples. */
   return 0;
+}
+
+/* Parameter queries. A query that reports success without storing its result
+   hands the caller uninitialised memory: OpenAL Soft read a random access mode
+   that way, chose mmap transfers and crashed. */
+#define QUERY(name, type, value) \
+  int name(const void* params, type* val) { (void)params; if (!val) return -EINVAL; *val = (type)(value); return 0; }
+#define QUERY_DIR(name, type, value) \
+  int name(const void* params, type* val, int* dir) { \
+    (void)params; if (!val) return -EINVAL; if (dir) *dir = 0; *val = (type)(value); return 0; }
+
+static unsigned frames_to_us(unsigned long frames) {
+  return g_rate ? (unsigned)((unsigned long long)frames * 1000000ULL / g_rate) : 0;
+}
+
+QUERY(snd_pcm_hw_params_get_access, int, 3)
+QUERY(snd_pcm_hw_params_get_format, int, g_format)
+QUERY(snd_pcm_hw_params_get_subformat, int, 0)
+QUERY(snd_pcm_hw_params_get_channels, unsigned int, g_channels)
+QUERY(snd_pcm_hw_params_get_buffer_size_min, unsigned long, 256)
+QUERY(snd_pcm_hw_params_get_buffer_size_max, unsigned long, 65536)
+QUERY(snd_pcm_hw_params_get_min_align, unsigned long, 1)
+QUERY(snd_pcm_sw_params_get_avail_min, unsigned long, g_period)
+QUERY(snd_pcm_sw_params_get_start_threshold, unsigned long, 1)
+QUERY(snd_pcm_sw_params_get_stop_threshold, unsigned long, g_buffer)
+QUERY(snd_pcm_sw_params_get_silence_threshold, unsigned long, 0)
+QUERY(snd_pcm_sw_params_get_silence_size, unsigned long, 0)
+QUERY(snd_pcm_sw_params_get_period_event, int, 0)
+QUERY(snd_pcm_sw_params_get_tstamp_mode, int, 0)
+QUERY(snd_pcm_sw_params_get_boundary, unsigned long, g_buffer << 12)
+QUERY_DIR(snd_pcm_hw_params_get_rate, unsigned int, g_rate)
+QUERY_DIR(snd_pcm_hw_params_get_periods, unsigned int, g_period ? g_buffer / g_period : 2)
+QUERY_DIR(snd_pcm_hw_params_get_periods_min, unsigned int, 2)
+QUERY_DIR(snd_pcm_hw_params_get_periods_max, unsigned int, 64)
+QUERY_DIR(snd_pcm_hw_params_get_period_size_min, unsigned long, 64)
+QUERY_DIR(snd_pcm_hw_params_get_period_size_max, unsigned long, 16384)
+QUERY_DIR(snd_pcm_hw_params_get_period_time, unsigned int, frames_to_us(g_period))
+QUERY_DIR(snd_pcm_hw_params_get_period_time_min, unsigned int, frames_to_us(64))
+QUERY_DIR(snd_pcm_hw_params_get_period_time_max, unsigned int, frames_to_us(16384))
+QUERY_DIR(snd_pcm_hw_params_get_buffer_time, unsigned int, frames_to_us(g_buffer))
+QUERY_DIR(snd_pcm_hw_params_get_buffer_time_min, unsigned int, frames_to_us(256))
+QUERY_DIR(snd_pcm_hw_params_get_buffer_time_max, unsigned int, frames_to_us(65536))
+
+int snd_pcm_hw_params_get_sbits(const void* params) { (void)params; return g_format == 14 ? 32 : 16; }
+int snd_pcm_hw_params_get_rate_resample(void* pcm, void* params, unsigned int* val) {
+  (void)pcm; (void)params;
+  if (!val) return -EINVAL;
+  *val = 1;
+  return 0;
+}
+int snd_pcm_hw_params_get_rate_numden(const void* params, unsigned int* num, unsigned int* den) {
+  (void)params;
+  if (!num || !den) return -EINVAL;
+  *num = g_rate;
+  *den = 1;
+  return 0;
+}
+/* The tests must agree with the setters, or callers pick a mode that then fails. */
+int snd_pcm_hw_params_test_access(void* pcm, void* params, int access) {
+  (void)pcm; (void)params;
+  return access == 3 ? 0 : -EINVAL;
+}
+int snd_pcm_hw_params_test_format(void* pcm, void* params, int format) {
+  (void)pcm; (void)params;
+  return format == 2 || (format == 14 && g_float32) ? 0 : -EINVAL;
+}
+int snd_pcm_hw_params_test_channels(void* pcm, void* params, unsigned int channels) {
+  (void)pcm; (void)params;
+  return channels == 1 || channels == 2 ? 0 : -EINVAL;
 }

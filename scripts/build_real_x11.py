@@ -20,7 +20,7 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK = json.loads((ROOT / "tools/real_x11.lock.json").read_text(encoding="utf-8"))
+LOCK = json.loads((ROOT / "scripts/real_x11.lock.json").read_text(encoding="utf-8"))
 PIN = LOCK["source_commit"]
 URL = LOCK["source_repository"]
 APK_URL = LOCK["download_url"]

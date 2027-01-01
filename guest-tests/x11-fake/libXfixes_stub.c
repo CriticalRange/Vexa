@@ -6,3 +6,4 @@ void *XFixesCreatePointerBarrier(void) { return 0; }
 void *XFixesDestroyPointerBarrier(void) { return 0; }
 
 void *XFixesQueryVersion(void) { return 0; }
+void *XFixesSelectSelectionInput(void) { return 0; }

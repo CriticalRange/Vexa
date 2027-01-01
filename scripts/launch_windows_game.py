@@ -1,7 +1,7 @@
 """Launch a Windows executable through GameActivity (real X11 + Proton).
 
 The X screen stays 1280x720. Usage:
-  python tools/launch_windows_game.py <exe path inside app files or file name under proton-rootfs/opt/vexa> [KEY=VALUE ...]
+  python scripts/launch_windows_game.py <exe path inside app files or file name under proton-rootfs/opt/vexa> [KEY=VALUE ...]
 """
 import subprocess
 import sys

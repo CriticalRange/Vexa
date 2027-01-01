@@ -75,3 +75,9 @@ XcursorImage* XcursorLibraryLoadImage(const char* library, const char* theme, in
   (void)size;
   return NULL;
 }
+
+Cursor XcursorLibraryLoadCursor(Display* dpy, const char* name) {
+  (void)dpy;
+  (void)name;
+  return 1;
+}

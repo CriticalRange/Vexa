@@ -13,7 +13,9 @@ import shutil
 import stage_rootfs as base
 
 SEEDS = ('libc6-dev', 'libgcc-13-dev', 'libstdc++-13-dev', 'libgl-dev',
-         'libegl-dev', 'libgles-dev', 'libx11-dev', 'libsdl2-2.0-0')
+         'libegl-dev', 'libgles-dev', 'libx11-dev', 'libsdl2-2.0-0',
+         'libsdl1.2debian', 'libglu1-mesa', 'libfreetype6', 'libfontconfig1',
+         'libpng16-16t64', 'libjpeg-turbo8', 'libogg0', 'libvorbisfile3')
 
 
 def main():
@@ -41,6 +43,8 @@ def main():
     for name in SEEDS:
         add(name)
     links = []
+    base.fetch_all([('https://archive.ubuntu.com/ubuntu/' + info['Filename'], str(cache / Path(info['Filename']).name))
+                    for info in wanted.values()])
     for name, info in wanted.items():
         deb = cache / Path(info['Filename']).name
         base.fetch('https://archive.ubuntu.com/ubuntu/' + info['Filename'], str(deb))

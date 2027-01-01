@@ -733,3 +733,26 @@ void XRRFreeMonitors(XRRMonitorInfo* monitors) {
   free(monitors->outputs);
   free(monitors);
 }
+
+/* Android owns the display's colour response. A size of zero makes callers
+   treat gamma as unsupported instead of writing a ramp. */
+int XRRGetCrtcGammaSize(Display* dpy, RRCrtc crtc) {
+  (void)dpy;
+  (void)crtc;
+  return 0;
+}
+void* XRRAllocGamma(int size) {
+  (void)size;
+  return NULL;
+}
+void* XRRGetCrtcGamma(Display* dpy, RRCrtc crtc) {
+  (void)dpy;
+  (void)crtc;
+  return NULL;
+}
+void XRRSetCrtcGamma(Display* dpy, RRCrtc crtc, void* gamma) {
+  (void)dpy;
+  (void)crtc;
+  (void)gamma;
+}
+void XRRFreeGamma(void* gamma) { (void)gamma; }

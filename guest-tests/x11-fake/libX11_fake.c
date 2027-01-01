@@ -1343,6 +1343,14 @@ Bool XCheckWindowEvent(Display* dpy, Window window, long mask, XEvent* event) {
   return vexa_q_take(dpy, event, mask, window, 0, NULL, NULL) ? True : False;
 }
 
+Bool XCheckTypedWindowEvent(Display* dpy, Window window, int type, XEvent* event) {
+  vexa_poll_input(dpy);
+  if (!event) {
+    return False;
+  }
+  return vexa_q_take(dpy, event, 0, window, type, NULL, NULL) ? True : False;
+}
+
 Bool XCheckTypedEvent(Display* dpy, int type, XEvent* event) {
   vexa_poll_input(dpy);
   if (!event) {
@@ -2789,4 +2797,87 @@ int XTextWidth(XFontStruct* font, const char* string, int count) {
   int advance = font && font->max_bounds.width > 0 ? font->max_bounds.width : 8;
   (void)string;
   return count > 0 ? count * advance : 0;
+}
+
+/* Xlib exports a function for each accessor macro. Toolkits, GLX helpers and
+   dlsym users (SDL, GLFW, our own libGL thunk) call these instead of the macros. */
+int XDefaultScreen(Display* dpy) { return DefaultScreen(dpy); }
+int XScreenCount(Display* dpy) { return ScreenCount(dpy); }
+int XConnectionNumber(Display* dpy) { return ConnectionNumber(dpy); }
+int XQLength(Display* dpy) { return XPending(dpy); }
+Screen* XScreenOfDisplay(Display* dpy, int screen) { return ScreenOfDisplay(dpy, screen); }
+Screen* XDefaultScreenOfDisplay(Display* dpy) { return DefaultScreenOfDisplay(dpy); }
+Window XRootWindow(Display* dpy, int screen) { return RootWindow(dpy, screen); }
+Window XDefaultRootWindow(Display* dpy) { return DefaultRootWindow(dpy); }
+Visual* XDefaultVisual(Display* dpy, int screen) { return DefaultVisual(dpy, screen); }
+GC XDefaultGC(Display* dpy, int screen) { return DefaultGC(dpy, screen); }
+Colormap XDefaultColormap(Display* dpy, int screen) { return DefaultColormap(dpy, screen); }
+int XDefaultDepth(Display* dpy, int screen) { return DefaultDepth(dpy, screen); }
+unsigned long XBlackPixel(Display* dpy, int screen) { return BlackPixel(dpy, screen); }
+unsigned long XWhitePixel(Display* dpy, int screen) { return WhitePixel(dpy, screen); }
+unsigned long XAllPlanes(void) { return AllPlanes; }
+int XDisplayPlanes(Display* dpy, int screen) { return DisplayPlanes(dpy, screen); }
+int XDisplayCells(Display* dpy, int screen) { return DisplayCells(dpy, screen); }
+char* XServerVendor(Display* dpy) { return ServerVendor(dpy); }
+int XVendorRelease(Display* dpy) { return VendorRelease(dpy); }
+int XProtocolVersion(Display* dpy) { return ProtocolVersion(dpy); }
+int XProtocolRevision(Display* dpy) { return ProtocolRevision(dpy); }
+int XImageByteOrder(Display* dpy) { return ImageByteOrder(dpy); }
+int XBitmapUnit(Display* dpy) { return BitmapUnit(dpy); }
+int XBitmapPad(Display* dpy) { return BitmapPad(dpy); }
+int XBitmapBitOrder(Display* dpy) { return BitmapBitOrder(dpy); }
+unsigned long XNextRequest(Display* dpy) { return NextRequest(dpy); }
+unsigned long XLastKnownRequestProcessed(Display* dpy) { return LastKnownRequestProcessed(dpy); }
+long XMaxRequestSize(Display* dpy) { (void)dpy; return 65535; }
+long XExtendedMaxRequestSize(Display* dpy) { (void)dpy; return 0; }
+void XLockDisplay(Display* dpy) { (void)dpy; }
+void XUnlockDisplay(Display* dpy) { (void)dpy; }
+Display* XDisplayOfScreen(Screen* screen) { return DisplayOfScreen(screen); }
+Window XRootWindowOfScreen(Screen* screen) { return RootWindowOfScreen(screen); }
+Visual* XDefaultVisualOfScreen(Screen* screen) { return DefaultVisualOfScreen(screen); }
+Colormap XDefaultColormapOfScreen(Screen* screen) { return DefaultColormapOfScreen(screen); }
+int XDefaultDepthOfScreen(Screen* screen) { return DefaultDepthOfScreen(screen); }
+int XWidthOfScreen(Screen* screen) { return WidthOfScreen(screen); }
+int XHeightOfScreen(Screen* screen) { return HeightOfScreen(screen); }
+int XCellsOfScreen(Screen* screen) { return CellsOfScreen(screen); }
+int XPlanesOfScreen(Screen* screen) { return PlanesOfScreen(screen); }
+
+/* GLFW calls these through dlsym without checking the result. There is no
+   resource database here, so lookups simply find nothing. */
+Bool XkbSelectEventDetails(Display* dpy, unsigned int device, unsigned int event, unsigned long bits, unsigned long values) {
+  (void)dpy; (void)device; (void)event; (void)bits; (void)values;
+  return True;
+}
+XrmDatabase XrmGetStringDatabase(const char* data) { (void)data; return NULL; }
+Bool XrmGetResource(XrmDatabase database, const char* name, const char* class_name, char** type, XrmValue* value) {
+  (void)database; (void)name; (void)class_name;
+  if (type) *type = NULL;
+  if (value) { value->size = 0; value->addr = NULL; }
+  return False;
+}
+void XrmDestroyDatabase(XrmDatabase database) { (void)database; }
+
+/* No resource manager property is set on this server. */
+char* XResourceManagerString(Display* dpy) { (void)dpy; return NULL; }
+int XFreeColormap(Display* dpy, Colormap colormap) { (void)dpy; (void)colormap; return 1; }
+int XGetScreenSaver(Display* dpy, int* timeout, int* interval, int* prefer_blanking, int* allow_exposures) {
+  (void)dpy;
+  if (timeout) *timeout = 0;
+  if (interval) *interval = 0;
+  if (prefer_blanking) *prefer_blanking = 0;
+  if (allow_exposures) *allow_exposures = 0;
+  return 1;
+}
+int XSetScreenSaver(Display* dpy, int timeout, int interval, int prefer_blanking, int allow_exposures) {
+  (void)dpy; (void)timeout; (void)interval; (void)prefer_blanking; (void)allow_exposures;
+  return 1;
+}
+/* There is no input method server that could start later. */
+Bool XRegisterIMInstantiateCallback(Display* dpy, XrmDatabase database, char* name, char* class_name, XIDProc callback, XPointer data) {
+  (void)dpy; (void)database; (void)name; (void)class_name; (void)callback; (void)data;
+  return False;
+}
+Bool XUnregisterIMInstantiateCallback(Display* dpy, XrmDatabase database, char* name, char* class_name, XIDProc callback, XPointer data) {
+  (void)dpy; (void)database; (void)name; (void)class_name; (void)callback; (void)data;
+  return False;
 }

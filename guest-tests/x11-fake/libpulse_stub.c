@@ -68,3 +68,51 @@ void *pa_stream_unref(void) { return 0; }
 void *pa_stream_writable_size(void) { return 0; }
 
 void *pa_stream_write(void) { return 0; }
+
+/* A NULL main loop is where SDL gives up on Pulse. */
+
+void *pa_context_get_server_info(void) { return 0; }
+
+void *pa_context_set_state_callback(void) { return 0; }
+
+void *pa_stream_set_read_callback(void) { return 0; }
+
+void *pa_stream_set_state_callback(void) { return 0; }
+
+void *pa_stream_set_write_callback(void) { return 0; }
+
+void *pa_threaded_mainloop_free(void) { return 0; }
+
+void *pa_threaded_mainloop_get_api(void) { return 0; }
+
+void *pa_threaded_mainloop_lock(void) { return 0; }
+
+void *pa_threaded_mainloop_new(void) { return 0; }
+
+void *pa_threaded_mainloop_set_name(void) { return 0; }
+
+void *pa_threaded_mainloop_signal(void) { return 0; }
+
+void *pa_threaded_mainloop_start(void) { return 0; }
+
+void *pa_threaded_mainloop_stop(void) { return 0; }
+
+void *pa_threaded_mainloop_unlock(void) { return 0; }
+
+void *pa_threaded_mainloop_wait(void) { return 0; }
+
+void *pa_simple_new(void) { return 0; }
+
+void *pa_simple_free(void) { return 0; }
+
+void *pa_simple_write(void) { return 0; }
+
+void *pa_simple_read(void) { return 0; }
+
+void *pa_simple_drain(void) { return 0; }
+
+void *pa_simple_flush(void) { return 0; }
+
+void *pa_simple_get_latency(void) { return 0; }
+
+void *pa_strerror(void) { return 0; }

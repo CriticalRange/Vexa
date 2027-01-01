@@ -6,6 +6,7 @@
 #include "../common/path_checks.h"
 #include "../logging/native_log.h"
 
+#include <sys/syscall.h>
 #include <atomic>
 #include <array>
 #include <cerrno>
@@ -29,6 +30,8 @@ using Vexa::Common::Phase;
 using Vexa::Common::Result;
 using Vexa::Runtime::ExecutableFormat;
 std::atomic<bool> standalone{false};
+// Raw syscall: FEX forks with a raw clone, so bionic's cached getpid would still name the parent.
+const long runtimeProcess = ::syscall(SYS_getpid);
 std::mutex sessionMutex;
 pid_t sessionPid = -1;
 std::string sessionToken;
@@ -387,4 +390,8 @@ int Vexa_IsPortableExecutable(const char *path) {
     return format == ExecutableFormat::Pe32 || format == ExecutableFormat::Pe64;
 }
 extern "C" __attribute__((visibility("default")))
-bool Vexa_IsStandaloneLoader() { return standalone.load(); }
+bool Vexa_IsStandaloneLoader() {
+    // A forked guest child owns its whole process even when the worker embeds the
+    // runtime: there is no JVM behind it to return to, so its exit must be real.
+    return standalone.load() || ::syscall(SYS_getpid) != runtimeProcess;
+}

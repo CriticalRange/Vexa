@@ -1,0 +1,1618 @@
+{
+  "schema_version": 1,
+  "distribution": "Debian bookworm",
+  "architecture": "i386",
+  "index_url": "https://deb.debian.org/debian/dists/bookworm/main/binary-i386/Packages.xz",
+  "index_sha256": "900739f3ad35b689d23f4a97ee2dc7943bebb3763c7c41f9a03072d639444e4d",
+  "transport": "HTTPS",
+  "signature_verified": false,
+  "seeds": [
+    "libc6",
+    "libgcc-s1",
+    "libstdc++6",
+    "libx11-6",
+    "libx11-xcb1",
+    "libxcb1",
+    "libxcb-render0",
+    "libxcb-shm0",
+    "libxcb-randr0",
+    "libxcb-xfixes0",
+    "libxcb-xinput0",
+    "libxcb-sync1",
+    "libxcb-present0",
+    "libxcb-dri3-0",
+    "libxcb-dri2-0",
+    "libxcb-glx0",
+    "libxcb-shape0",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+    "libxext6",
+    "libxrandr2",
+    "libxrender1",
+    "libxcursor1",
+    "libxinerama1",
+    "libxi6",
+    "libxfixes3",
+    "libxcomposite1",
+    "libxxf86vm1",
+    "libxdamage1",
+    "libxss1",
+    "libfreetype6",
+    "libfontconfig1",
+    "libpng16-16",
+    "libgl1",
+    "libglx-mesa0",
+    "libgl1-mesa-dri",
+    "libegl1",
+    "libegl-mesa0",
+    "libglu1-mesa",
+    "libvulkan1",
+    "libfaudio0",
+    "libpulse0",
+    "libasound2",
+    "libgnutls30",
+    "libkrb5-3",
+    "libgssapi-krb5-2",
+    "libldap-2.5-0",
+    "libdbus-1-3",
+    "libudev1",
+    "libusb-1.0-0",
+    "libunwind8",
+    "libgstreamer1.0-0",
+    "libgstreamer-plugins-base1.0-0"
+  ],
+  "packages": [
+    {
+      "Package": "base-files",
+      "Version": "12.4+deb12u15",
+      "Architecture": "i386",
+      "Filename": "pool/main/b/base-files/base-files_12.4+deb12u15_i386.deb",
+      "SHA256": "95ab24c65cd128e5773bfa3d41b489dd5158f9081e6b757ac854d3820d721456",
+      "Size": "70936"
+    },
+    {
+      "Package": "base-passwd",
+      "Version": "3.6.1",
+      "Architecture": "i386",
+      "Filename": "pool/main/b/base-passwd/base-passwd_3.6.1_i386.deb",
+      "SHA256": "b75de24b256a81e8348f3e75e0357b4b7aaa5b45e1cc357e5dfeab39abce9018",
+      "Size": "60604"
+    },
+    {
+      "Package": "bash",
+      "Version": "5.2.15-2+b13",
+      "Architecture": "i386",
+      "Filename": "pool/main/b/bash/bash_5.2.15-2+b13_i386.deb",
+      "SHA256": "025f4331ef8df81aafb8fd3bd730e10be3604a981df11f2850d2250784609c06",
+      "Size": "1525372"
+    },
+    {
+      "Package": "bsdutils",
+      "Version": "1:2.38.1-5+deb12u3",
+      "Architecture": "i386",
+      "Filename": "pool/main/u/util-linux/bsdutils_2.38.1-5+deb12u3_i386.deb",
+      "SHA256": "1dbf47456fe78a01a043fb6d990042477db98a2c287474fcd0d405edac61ab39",
+      "Size": "98136"
+    },
+    {
+      "Package": "coreutils",
+      "Version": "9.1-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/c/coreutils/coreutils_9.1-1_i386.deb",
+      "SHA256": "96a9a385f03210b2b9037d04c9ec1869eb215be791b9083d60856711014017aa",
+      "Size": "2969684"
+    },
+    {
+      "Package": "dash",
+      "Version": "0.5.12-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/d/dash/dash_0.5.12-2_i386.deb",
+      "SHA256": "341f83d23b1570c98a1e503ed8715c1ac4a5fe02f4351debc92ea136a65e709f",
+      "Size": "96412"
+    },
+    {
+      "Package": "debconf",
+      "Version": "1.5.82",
+      "Architecture": "all",
+      "Filename": "pool/main/d/debconf/debconf_1.5.82_all.deb",
+      "SHA256": "74ab14194a3762b2fc717917dcfda42929ab98e3c59295a063344dc551cd7cc8",
+      "Size": "121212"
+    },
+    {
+      "Package": "debianutils",
+      "Version": "5.7-0.5~deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/d/debianutils/debianutils_5.7-0.5~deb12u1_i386.deb",
+      "SHA256": "718d51f15988377a33a7e83ed1190f50e3fd5a027db06c50a2c1aa178f879538",
+      "Size": "103152"
+    },
+    {
+      "Package": "diffutils",
+      "Version": "1:3.8-4",
+      "Architecture": "i386",
+      "Filename": "pool/main/d/diffutils/diffutils_3.8-4_i386.deb",
+      "SHA256": "52693bddc2c8fd98a3f80b44c299cda740b70ed51aabe587e5785435a209e88a",
+      "Size": "359356"
+    },
+    {
+      "Package": "dpkg",
+      "Version": "1.21.23",
+      "Architecture": "i386",
+      "Filename": "pool/main/d/dpkg/dpkg_1.21.23_i386.deb",
+      "SHA256": "ec50bd469baf81189fc02e88f5ca269bf5f6fb4d607686aefba0f2040c3fdd99",
+      "Size": "1591624"
+    },
+    {
+      "Package": "findutils",
+      "Version": "4.9.0-4",
+      "Architecture": "i386",
+      "Filename": "pool/main/f/findutils/findutils_4.9.0-4_i386.deb",
+      "SHA256": "c6564248def88eaaac4eb1684fe18c0259f2ab8be3e8d4e65c25ecb21d82591d",
+      "Size": "649180"
+    },
+    {
+      "Package": "fontconfig-config",
+      "Version": "2.14.1-4",
+      "Architecture": "i386",
+      "Filename": "pool/main/f/fontconfig/fontconfig-config_2.14.1-4_i386.deb",
+      "SHA256": "33e9236d3c8e11a0cdb3d1982d2461a1186734cf399706ed1573e741743a4be7",
+      "Size": "314888"
+    },
+    {
+      "Package": "fonts-dejavu-core",
+      "Version": "2.37-6",
+      "Architecture": "all",
+      "Filename": "pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-6_all.deb",
+      "SHA256": "8892669e51aab4dc56682c8e39d8ddb7d70fad83c369344e1e240bf3ca22bb76",
+      "Size": "1067728"
+    },
+    {
+      "Package": "gawk",
+      "Version": "1:5.2.1-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/gawk/gawk_5.2.1-2_i386.deb",
+      "SHA256": "0ff65a62696dc8086e7a4dcb1f87759d74d1c894560b44ee45dea86c85b1db2a",
+      "Size": "680264"
+    },
+    {
+      "Package": "gcc-12-base",
+      "Version": "12.2.0-14+deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/gcc-12/gcc-12-base_12.2.0-14+deb12u1_i386.deb",
+      "SHA256": "611c6f95b952c021a9cb3e02d8c10d0bdbf20c318be567a95fb79d8a44521844",
+      "Size": "37608"
+    },
+    {
+      "Package": "grep",
+      "Version": "3.8-5",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/grep/grep_3.8-5_i386.deb",
+      "SHA256": "b0919c25ae9b6aae86e357fd99480cd5e800a4b831ff4399ee7ebbac52235c2f",
+      "Size": "428268"
+    },
+    {
+      "Package": "gzip",
+      "Version": "1.12-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/gzip/gzip_1.12-1_i386.deb",
+      "SHA256": "8920e4e2a58539a078d7eeeae169ce546fd790d514c74a45c0c4066fab1f7e29",
+      "Size": "140804"
+    },
+    {
+      "Package": "hostname",
+      "Version": "3.23+nmu1",
+      "Architecture": "i386",
+      "Filename": "pool/main/h/hostname/hostname_3.23+nmu1_i386.deb",
+      "SHA256": "09244227b4cdb74517ad620c2b49366cd81cd553ed01bfda1568805f01844e48",
+      "Size": "10852"
+    },
+    {
+      "Package": "init-system-helpers",
+      "Version": "1.65.2+deb12u1",
+      "Architecture": "all",
+      "Filename": "pool/main/i/init-system-helpers/init-system-helpers_1.65.2+deb12u1_all.deb",
+      "SHA256": "afab482524c64e4e256eb5cab43c1a96dc493ec476d94f19f1a5ec3de5fa0fef",
+      "Size": "39020"
+    },
+    {
+      "Package": "iso-codes",
+      "Version": "4.15.0-1",
+      "Architecture": "all",
+      "Filename": "pool/main/i/iso-codes/iso-codes_4.15.0-1_all.deb",
+      "SHA256": "b1beb869303229c38288d4ddacfd582c91f594759b5767c9cecebd87f16ff70e",
+      "Size": "2906084"
+    },
+    {
+      "Package": "libacl1",
+      "Version": "2.3.1-3",
+      "Architecture": "i386",
+      "Filename": "pool/main/a/acl/libacl1_2.3.1-3_i386.deb",
+      "SHA256": "82d8cb6778124d48b33c2a06e729fc5cdac972e4f72e57855e002787c9296e54",
+      "Size": "33228"
+    },
+    {
+      "Package": "libasound2",
+      "Version": "1.2.8-1+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/a/alsa-lib/libasound2_1.2.8-1+b1_i386.deb",
+      "SHA256": "f5257503c01bc56bf089e2f4d75c5d20a9c28fa16fd0a777aa64af8c439f50c8",
+      "Size": "388148"
+    },
+    {
+      "Package": "libasound2-data",
+      "Version": "1.2.8-1",
+      "Architecture": "all",
+      "Filename": "pool/main/a/alsa-lib/libasound2-data_1.2.8-1_all.deb",
+      "SHA256": "fe0780d2d3674b2977e0acb0d48b448ad72ba1642564b7dc537f55e839984c2d",
+      "Size": "20488"
+    },
+    {
+      "Package": "libasyncns0",
+      "Version": "0.8-6+b3",
+      "Architecture": "i386",
+      "Filename": "pool/main/liba/libasyncns/libasyncns0_0.8-6+b3_i386.deb",
+      "SHA256": "de353333e0bec51306ee6b12c309693dd2108d25b69e60b70bd1c639c1376cde",
+      "Size": "13420"
+    },
+    {
+      "Package": "libatomic1",
+      "Version": "12.2.0-14+deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/gcc-12/libatomic1_12.2.0-14+deb12u1_i386.deb",
+      "SHA256": "4c9e99e98b0372160ffcb6ee2548ca2a8e007283b08df3395f0eeca0d2288361",
+      "Size": "7692"
+    },
+    {
+      "Package": "libattr1",
+      "Version": "1:2.5.1-4",
+      "Architecture": "i386",
+      "Filename": "pool/main/a/attr/libattr1_2.5.1-4_i386.deb",
+      "SHA256": "e064db901d4389a2dcad96b491137e933fd3598083077f78850c703074916261",
+      "Size": "22348"
+    },
+    {
+      "Package": "libaudit-common",
+      "Version": "1:3.0.9-1",
+      "Architecture": "all",
+      "Filename": "pool/main/a/audit/libaudit-common_3.0.9-1_all.deb",
+      "SHA256": "17d0341ca6ce604ce59c296780ac2c2a24141a769823c50669af942c025e6591",
+      "Size": "10448"
+    },
+    {
+      "Package": "libaudit1",
+      "Version": "1:3.0.9-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/a/audit/libaudit1_3.0.9-1_i386.deb",
+      "SHA256": "2616ac36b3f589332d3ca8b4fafcbdd52b3475f9037d33cbcfebece785b7d6ac",
+      "Size": "48320"
+    },
+    {
+      "Package": "libblkid1",
+      "Version": "2.38.1-5+deb12u3",
+      "Architecture": "i386",
+      "Filename": "pool/main/u/util-linux/libblkid1_2.38.1-5+deb12u3_i386.deb",
+      "SHA256": "239ced602de059f88a86cde6af38fb0fc6a3193a3937c8e624c9d0c60831d430",
+      "Size": "161560"
+    },
+    {
+      "Package": "libbrotli1",
+      "Version": "1.0.9-2+b6",
+      "Architecture": "i386",
+      "Filename": "pool/main/b/brotli/libbrotli1_1.0.9-2+b6_i386.deb",
+      "SHA256": "75b14942a601dbac638595a9d827f91c12a9f95fb7503f2dc5471fcf57bd4bc1",
+      "Size": "274952"
+    },
+    {
+      "Package": "libbsd0",
+      "Version": "0.11.7-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/libb/libbsd/libbsd0_0.11.7-2_i386.deb",
+      "SHA256": "527d1696a70421227c3de01a82a3eceaeb9f78a927eac0d8a1b41924199bf48b",
+      "Size": "120856"
+    },
+    {
+      "Package": "libbz2-1.0",
+      "Version": "1.0.8-5+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/b/bzip2/libbz2-1.0_1.0.8-5+b1_i386.deb",
+      "SHA256": "275c8f3e8d82f0c58f286e7ec0ca3001380895906be1f1f5b4d929f4469a54a2",
+      "Size": "47128"
+    },
+    {
+      "Package": "libc-bin",
+      "Version": "2.36-9+deb12u14",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/glibc/libc-bin_2.36-9+deb12u14_i386.deb",
+      "SHA256": "69b8e898575ef01752bc7f133a6404f7400d1053b3dc57dc856625371fe14482",
+      "Size": "635312"
+    },
+    {
+      "Package": "libc6",
+      "Version": "2.36-9+deb12u14",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/glibc/libc6_2.36-9+deb12u14_i386.deb",
+      "SHA256": "76b12e06be66ec3fc2c1791d7d8cf34c2b828ed210e3913feeeb8edc9688f820",
+      "Size": "2626392"
+    },
+    {
+      "Package": "libcap-ng0",
+      "Version": "0.8.3-1+b3",
+      "Architecture": "i386",
+      "Filename": "pool/main/libc/libcap-ng/libcap-ng0_0.8.3-1+b3_i386.deb",
+      "SHA256": "19213eb53138a1c848db34bb8fb0baa8eafcf80bbf90b9141894329b2f1333f2",
+      "Size": "17396"
+    },
+    {
+      "Package": "libcap2",
+      "Version": "1:2.66-4+deb12u3+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libc/libcap2/libcap2_2.66-4+deb12u3+b1_i386.deb",
+      "SHA256": "ec2df8503ee282fa5ca129cb0272bb2b0c05b9969aa8568bca567ab62bca15ad",
+      "Size": "29056"
+    },
+    {
+      "Package": "libcap2-bin",
+      "Version": "1:2.66-4+deb12u3+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libc/libcap2/libcap2-bin_2.66-4+deb12u3+b1_i386.deb",
+      "SHA256": "9137ceadd9c7f0e4a57c994aae3a2c4192a1db58535bd687cdb1abe38130ff01",
+      "Size": "35172"
+    },
+    {
+      "Package": "libcom-err2",
+      "Version": "1.47.0-2+b2",
+      "Architecture": "i386",
+      "Filename": "pool/main/e/e2fsprogs/libcom-err2_1.47.0-2+b2_i386.deb",
+      "SHA256": "ccdcdc4211cd85ba9b70f8618c9ba42867254086f0d5c8ef7e257272b1db46a3",
+      "Size": "20392"
+    },
+    {
+      "Package": "libcrypt1",
+      "Version": "1:4.4.33-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcrypt/libcrypt1_4.4.33-2_i386.deb",
+      "SHA256": "bbed3f2db1b1e800c7356212b4ede73ebb28f73b87857931dece725601aa67ad",
+      "Size": "95572"
+    },
+    {
+      "Package": "libdb5.3",
+      "Version": "5.3.28+dfsg2-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/d/db5.3/libdb5.3_5.3.28+dfsg2-1_i386.deb",
+      "SHA256": "8ddad41cb683c591e4d5444560bdeb628ceec3d605c66a2a17b8bcceb1cf38b7",
+      "Size": "759412"
+    },
+    {
+      "Package": "libdbus-1-3",
+      "Version": "1.14.10-1~deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/d/dbus/libdbus-1-3_1.14.10-1~deb12u1_i386.deb",
+      "SHA256": "aaed4e79c1efdf58ee6b43d179a9cf07cd44fc5826eecfb5fcb37c96d5be6ad5",
+      "Size": "215128"
+    },
+    {
+      "Package": "libdebconfclient0",
+      "Version": "0.270",
+      "Architecture": "i386",
+      "Filename": "pool/main/c/cdebconf/libdebconfclient0_0.270_i386.deb",
+      "SHA256": "f699884f88fbb865febc8ca233981f23c51642567a335e4f22db709febc792e5",
+      "Size": "9944"
+    },
+    {
+      "Package": "libdecor-0-0",
+      "Version": "0.1.1-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/libd/libdecor-0/libdecor-0-0_0.1.1-2_i386.deb",
+      "SHA256": "74b39bf96b3870899883c8e3b6a16bca75e8c5828614a7e1b9d061439ee6bb35",
+      "Size": "14748"
+    },
+    {
+      "Package": "libdrm-amdgpu1",
+      "Version": "2.4.114-1+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libd/libdrm/libdrm-amdgpu1_2.4.114-1+b1_i386.deb",
+      "SHA256": "35d99e5ace41b687384110e6c714cd48fa210e16410f290b3559f05319305f1f",
+      "Size": "24132"
+    },
+    {
+      "Package": "libdrm-common",
+      "Version": "2.4.114-1",
+      "Architecture": "all",
+      "Filename": "pool/main/libd/libdrm/libdrm-common_2.4.114-1_all.deb",
+      "SHA256": "32f9664138b38b224383c6986457d5ad2ec8efd559b1a0ce7749405f7a451aad",
+      "Size": "7112"
+    },
+    {
+      "Package": "libdrm-intel1",
+      "Version": "2.4.114-1+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libd/libdrm/libdrm-intel1_2.4.114-1+b1_i386.deb",
+      "SHA256": "3114962de53247c720044dd78263aabefbcf71edb6e5c3bc0c5d20b6e15043ee",
+      "Size": "67856"
+    },
+    {
+      "Package": "libdrm-nouveau2",
+      "Version": "2.4.114-1+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libd/libdrm/libdrm-nouveau2_2.4.114-1+b1_i386.deb",
+      "SHA256": "b3ed51cf15a315a4771c7030a363fbcd113475b271d5b53fc8b596c3b3e36d39",
+      "Size": "20684"
+    },
+    {
+      "Package": "libdrm-radeon1",
+      "Version": "2.4.114-1+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libd/libdrm/libdrm-radeon1_2.4.114-1+b1_i386.deb",
+      "SHA256": "2523ac6b4366999aade876acb846af9bcf90bac826e787c938591dda6f34813d",
+      "Size": "22840"
+    },
+    {
+      "Package": "libdrm2",
+      "Version": "2.4.114-1+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libd/libdrm/libdrm2_2.4.114-1+b1_i386.deb",
+      "SHA256": "33846903c53e3c1a13ae366437286a9e019917f2f3467648ca510d8af31fb59e",
+      "Size": "40832"
+    },
+    {
+      "Package": "libdw1",
+      "Version": "0.188-2.1",
+      "Architecture": "i386",
+      "Filename": "pool/main/e/elfutils/libdw1_0.188-2.1_i386.deb",
+      "SHA256": "48f28edaf9e23ed61747bd2d417dc0a4b577bef85bbed28c5d07f8be8e5312c5",
+      "Size": "265368"
+    },
+    {
+      "Package": "libedit2",
+      "Version": "3.1-20221030-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/libe/libedit/libedit2_3.1-20221030-2_i386.deb",
+      "SHA256": "e8b738e18c73a6661601452f9689babbee2f524491a15154cbda606b7857b6f8",
+      "Size": "97152"
+    },
+    {
+      "Package": "libegl-mesa0",
+      "Version": "22.3.6-1+deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/m/mesa/libegl-mesa0_22.3.6-1+deb12u2_i386.deb",
+      "SHA256": "2527b04b8e188cc36dde9c9d68e5bc1632a894d13f73e37aaaa04f465be6ddef",
+      "Size": "123636"
+    },
+    {
+      "Package": "libegl1",
+      "Version": "1.6.0-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libg/libglvnd/libegl1_1.6.0-1_i386.deb",
+      "SHA256": "af5fb2f55029f970ad1225adcd090e9ce4aca043cb8f1cbb4c05a18aac73e50c",
+      "Size": "35624"
+    },
+    {
+      "Package": "libelf1",
+      "Version": "0.188-2.1",
+      "Architecture": "i386",
+      "Filename": "pool/main/e/elfutils/libelf1_0.188-2.1_i386.deb",
+      "SHA256": "d55c01c10209b1746e6637449357d3feb3de8c8b0102d8286553a07260d718c2",
+      "Size": "179320"
+    },
+    {
+      "Package": "libexpat1",
+      "Version": "2.5.0-1+deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/e/expat/libexpat1_2.5.0-1+deb12u2_i386.deb",
+      "SHA256": "002fa75e3acfa317aee466c83e4f709db027d25110d2c548fd9483e196e3659d",
+      "Size": "104388"
+    },
+    {
+      "Package": "libfaudio0",
+      "Version": "23.02+dfsg-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/f/faudio/libfaudio0_23.02+dfsg-1_i386.deb",
+      "SHA256": "edc20cd82c5b4b516f715a364ebecae37bb89bfd31fd113b380aec75ca7fad12",
+      "Size": "142696"
+    },
+    {
+      "Package": "libffi8",
+      "Version": "3.4.4-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libf/libffi/libffi8_3.4.4-1_i386.deb",
+      "SHA256": "21b4d7de1cea73aa8d594106e473c1c6b6f33fd11cb66af5db35f9317f5f9a60",
+      "Size": "21084"
+    },
+    {
+      "Package": "libfile-find-rule-perl",
+      "Version": "0.34-4~deb12u1",
+      "Architecture": "all",
+      "Filename": "pool/main/libf/libfile-find-rule-perl/libfile-find-rule-perl_0.34-4~deb12u1_all.deb",
+      "SHA256": "d941143c65e47eff192195ed1b8367d3d74e5a0de668fc5ae9d787383ec48c23",
+      "Size": "26736"
+    },
+    {
+      "Package": "libflac12",
+      "Version": "1.4.2+ds-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/f/flac/libflac12_1.4.2+ds-2_i386.deb",
+      "SHA256": "b321d509ffd07118debf00ed5683a028ce13922842d7c2650598d7c60841fa5b",
+      "Size": "166732"
+    },
+    {
+      "Package": "libfontconfig1",
+      "Version": "2.14.1-4",
+      "Architecture": "i386",
+      "Filename": "pool/main/f/fontconfig/libfontconfig1_2.14.1-4_i386.deb",
+      "SHA256": "f581ad1f64c1efadd4df10bb09d7e1a036c7df0db3fde325c941a149a829216f",
+      "Size": "398068"
+    },
+    {
+      "Package": "libfreetype6",
+      "Version": "2.12.1+dfsg-5+deb12u4",
+      "Architecture": "i386",
+      "Filename": "pool/main/f/freetype/libfreetype6_2.12.1+dfsg-5+deb12u4_i386.deb",
+      "SHA256": "5945f490940c8c7dd5054aa58a0fdeac5b362ce0ef648e9cce1d7b68a0914fc7",
+      "Size": "409064"
+    },
+    {
+      "Package": "libgbm1",
+      "Version": "22.3.6-1+deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/m/mesa/libgbm1_22.3.6-1+deb12u2_i386.deb",
+      "SHA256": "a4ca6e40599fa957a8c0f46b7bf617ee11b192ae78adc04cd44084e631c72f60",
+      "Size": "39352"
+    },
+    {
+      "Package": "libgcc-s1",
+      "Version": "12.2.0-14+deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/gcc-12/libgcc-s1_12.2.0-14+deb12u1_i386.deb",
+      "SHA256": "56b95a550b342418f6c4765d5c9b08df2c7167134767e44f1f1bc82ced363ece",
+      "Size": "59560"
+    },
+    {
+      "Package": "libgcrypt20",
+      "Version": "1.10.1-3+deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libg/libgcrypt20/libgcrypt20_1.10.1-3+deb12u1_i386.deb",
+      "SHA256": "737d4f16368232608bfa2320fc6a12420062ca43d0b7fce0158d8f49ccd3bc46",
+      "Size": "679268"
+    },
+    {
+      "Package": "libgdbm-compat4",
+      "Version": "1.23-3",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/gdbm/libgdbm-compat4_1.23-3_i386.deb",
+      "SHA256": "ebc3d628bce1fe7ce9deb62884ff636fdd3b3735b685ee970c88f11d08ea4885",
+      "Size": "48568"
+    },
+    {
+      "Package": "libgdbm6",
+      "Version": "1.23-3",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/gdbm/libgdbm6_1.23-3_i386.deb",
+      "SHA256": "53473010fe0c3130ec90289f5ead0bf6a2a631532bef39bb029386e855201101",
+      "Size": "77464"
+    },
+    {
+      "Package": "libgl1",
+      "Version": "1.6.0-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libg/libglvnd/libgl1_1.6.0-1_i386.deb",
+      "SHA256": "56127382186908408be0f87fa009ef6e322e0d6079fd84a4e9135de18949d6f6",
+      "Size": "82112"
+    },
+    {
+      "Package": "libgl1-mesa-dri",
+      "Version": "22.3.6-1+deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/m/mesa/libgl1-mesa-dri_22.3.6-1+deb12u2_i386.deb",
+      "SHA256": "59274e06de7ba5866e6b07128224b48c128475a7c47cc97f950d65fee17c4927",
+      "Size": "7416536"
+    },
+    {
+      "Package": "libglapi-mesa",
+      "Version": "22.3.6-1+deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/m/mesa/libglapi-mesa_22.3.6-1+deb12u2_i386.deb",
+      "SHA256": "9d4cb7e86dccdc27220a167708022b1394abb1c4f6587fd919790d4038beeb0c",
+      "Size": "35724"
+    },
+    {
+      "Package": "libglib2.0-0",
+      "Version": "2.74.6-2+deb12u9",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/glib2.0/libglib2.0-0_2.74.6-2+deb12u9_i386.deb",
+      "SHA256": "b29fac9486146be26bc1bc9bacd2d0ba86874856594fa2bba84a3e395f880d68",
+      "Size": "1473636"
+    },
+    {
+      "Package": "libglu1-mesa",
+      "Version": "9.0.2-1.1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libg/libglu/libglu1-mesa_9.0.2-1.1_i386.deb",
+      "SHA256": "4b9c5911f69d6dd9a3a149fac0b26a7a3c4554d408afbdadd65c4dc78081e5bc",
+      "Size": "186320"
+    },
+    {
+      "Package": "libglvnd0",
+      "Version": "1.6.0-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libg/libglvnd/libglvnd0_1.6.0-1_i386.deb",
+      "SHA256": "057b79f23b040f7d7fab1b5ec2d7c027c195c827b8a136d14ee2ab8a513aecf9",
+      "Size": "42728"
+    },
+    {
+      "Package": "libglx-mesa0",
+      "Version": "22.3.6-1+deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/m/mesa/libglx-mesa0_22.3.6-1+deb12u2_i386.deb",
+      "SHA256": "fdd94ac99bcf301b9a85662d216abb813020b0ae64176b35c5026446188fb099",
+      "Size": "155936"
+    },
+    {
+      "Package": "libglx0",
+      "Version": "1.6.0-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libg/libglvnd/libglx0_1.6.0-1_i386.deb",
+      "SHA256": "3c7df84621b49ce93355183041c58a5540e46e35b799209a1fade10a61dfb114",
+      "Size": "36580"
+    },
+    {
+      "Package": "libgmp10",
+      "Version": "2:6.2.1+dfsg1-1.1",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/gmp/libgmp10_6.2.1+dfsg1-1.1_i386.deb",
+      "SHA256": "996d31008cebdda7acb16431b70b8c2021fd0da544ec643597b172b6a7707e48",
+      "Size": "573712"
+    },
+    {
+      "Package": "libgnutls30",
+      "Version": "3.7.9-2+deb12u7",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/gnutls28/libgnutls30_3.7.9-2+deb12u7_i386.deb",
+      "SHA256": "0018a71515bd08ecb10e88450098414a3d64f264d0986f12e952f0797f4825c2",
+      "Size": "1409032"
+    },
+    {
+      "Package": "libgpg-error0",
+      "Version": "1.46-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libg/libgpg-error/libgpg-error0_1.46-1_i386.deb",
+      "SHA256": "9e4109555b4971a2466bdda6fdc3ca90d47a1d0c4b8d7f11ad5720d0e0028392",
+      "Size": "81736"
+    },
+    {
+      "Package": "libgssapi-krb5-2",
+      "Version": "1.20.1-2+deb12u5",
+      "Architecture": "i386",
+      "Filename": "pool/main/k/krb5/libgssapi-krb5-2_1.20.1-2+deb12u5_i386.deb",
+      "SHA256": "40da2c7c127d6b3c17ae8990270e7e5b3fd25e78562e12d5806512f9cf200f52",
+      "Size": "145000"
+    },
+    {
+      "Package": "libgstreamer-plugins-base1.0-0",
+      "Version": "1.22.0-3+deb12u6",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/gst-plugins-base1.0/libgstreamer-plugins-base1.0-0_1.22.0-3+deb12u6_i386.deb",
+      "SHA256": "9a8802e06368d90a8251debfdebb663404d5751b8bf8bcbfaa9f65539a5de281",
+      "Size": "968596"
+    },
+    {
+      "Package": "libgstreamer1.0-0",
+      "Version": "1.22.0-2+deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/gstreamer1.0/libgstreamer1.0-0_1.22.0-2+deb12u1_i386.deb",
+      "SHA256": "a5b8d9d3d967199c21a316a2533ee9891deb0defe4593c93d1ca569b0e5a89a6",
+      "Size": "1221024"
+    },
+    {
+      "Package": "libhogweed6",
+      "Version": "3.8.1-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/n/nettle/libhogweed6_3.8.1-2_i386.deb",
+      "SHA256": "d54aad2cf3e5104c80a2ed03511f7502558607df5d535f77e441e13bb26e01a8",
+      "Size": "330636"
+    },
+    {
+      "Package": "libicu72",
+      "Version": "72.1-3+deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/i/icu/libicu72_72.1-3+deb12u1_i386.deb",
+      "SHA256": "4c64bdd09608dfa525f41f5988f371c32a88eab33da425c83a6d41d5b4c95501",
+      "Size": "9541508"
+    },
+    {
+      "Package": "libidn2-0",
+      "Version": "2.3.3-1+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libi/libidn2/libidn2-0_2.3.3-1+b1_i386.deb",
+      "SHA256": "49167c0ddd749810a5242b60c7e280860f4fbcb7b4ee9ee456f44d97cd5baef5",
+      "Size": "125528"
+    },
+    {
+      "Package": "libk5crypto3",
+      "Version": "1.20.1-2+deb12u5",
+      "Architecture": "i386",
+      "Filename": "pool/main/k/krb5/libk5crypto3_1.20.1-2+deb12u5_i386.deb",
+      "SHA256": "2badc281ffa1dc716a701413e01c48ee2b17c73d1e194ee2228b11e6200f4278",
+      "Size": "83328"
+    },
+    {
+      "Package": "libkeyutils1",
+      "Version": "1.6.3-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/k/keyutils/libkeyutils1_1.6.3-2_i386.deb",
+      "SHA256": "124ebf5b8307e2182afaaa166f057144ccc7132e2391164bd86d6c493efc94ef",
+      "Size": "9284"
+    },
+    {
+      "Package": "libkrb5-3",
+      "Version": "1.20.1-2+deb12u5",
+      "Architecture": "i386",
+      "Filename": "pool/main/k/krb5/libkrb5-3_1.20.1-2+deb12u5_i386.deb",
+      "SHA256": "1f70267f4e6a623efc785dcd24427692afb499951c058d24db95540003b99468",
+      "Size": "360440"
+    },
+    {
+      "Package": "libkrb5support0",
+      "Version": "1.20.1-2+deb12u5",
+      "Architecture": "i386",
+      "Filename": "pool/main/k/krb5/libkrb5support0_1.20.1-2+deb12u5_i386.deb",
+      "SHA256": "8d51bd1c6fa9d3546b28b5c2215eb92cd5fe2085179c37347622b7c5f580ef98",
+      "Size": "36048"
+    },
+    {
+      "Package": "libldap-2.5-0",
+      "Version": "2.5.13+dfsg-5",
+      "Architecture": "i386",
+      "Filename": "pool/main/o/openldap/libldap-2.5-0_2.5.13+dfsg-5_i386.deb",
+      "SHA256": "d295b402f242bb0e11524e02d7bdf98d77da3970f409f2c4924ced3a41bcbca9",
+      "Size": "195932"
+    },
+    {
+      "Package": "libllvm15",
+      "Version": "1:15.0.6-4+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/l/llvm-toolchain-15/libllvm15_15.0.6-4+b1_i386.deb",
+      "SHA256": "b892bb1c7c88498f280524917740174cb8d8fab147f682911c8574a3feebac80",
+      "Size": "26486216"
+    },
+    {
+      "Package": "liblz4-1",
+      "Version": "1.9.4-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/l/lz4/liblz4-1_1.9.4-1_i386.deb",
+      "SHA256": "6ca34fa9139be02a118dd22b969f34018fc4628b02acd1d21c4621d16057ac6a",
+      "Size": "65220"
+    },
+    {
+      "Package": "liblzma5",
+      "Version": "5.4.1-1+deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/x/xz-utils/liblzma5_5.4.1-1+deb12u1_i386.deb",
+      "SHA256": "5b3fb8a53da0f5b1ec1181be94d39a8508db02465ec4421df12ad4c0d76924f3",
+      "Size": "214868"
+    },
+    {
+      "Package": "libmd0",
+      "Version": "1.0.4-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/libm/libmd/libmd0_1.0.4-2_i386.deb",
+      "SHA256": "5416c6fcbfb73c21d1e7bf1aeeb3d7efc1d6cf7274c2332ec9d5648d04e5d0ca",
+      "Size": "30488"
+    },
+    {
+      "Package": "libmount1",
+      "Version": "2.38.1-5+deb12u3",
+      "Architecture": "i386",
+      "Filename": "pool/main/u/util-linux/libmount1_2.38.1-5+deb12u3_i386.deb",
+      "SHA256": "fea906e66b4b5c2f3cd6b3563f813e3cf7b3e007f21fd14101a99ab9f2451efb",
+      "Size": "177184"
+    },
+    {
+      "Package": "libmp3lame0",
+      "Version": "3.100-6",
+      "Architecture": "i386",
+      "Filename": "pool/main/l/lame/libmp3lame0_3.100-6_i386.deb",
+      "SHA256": "fdc9724815021ee8181e1aac46b52d1498a9d1ffc6dd98bb115b8c1dfe2ec1a3",
+      "Size": "364996"
+    },
+    {
+      "Package": "libmpfr6",
+      "Version": "4.2.0-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/m/mpfr4/libmpfr6_4.2.0-1_i386.deb",
+      "SHA256": "6fe6a6a9c1e8cc2e54aa4651e7957257b362ce9faa9ba4592b35a54270f277be",
+      "Size": "735088"
+    },
+    {
+      "Package": "libmpg123-0",
+      "Version": "1.31.2-1+deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/m/mpg123/libmpg123-0_1.31.2-1+deb12u1_i386.deb",
+      "SHA256": "7a7c29b2882a05610f89091ceff67773ec79d6558294226c1905b0a833430428",
+      "Size": "149604"
+    },
+    {
+      "Package": "libnettle8",
+      "Version": "3.8.1-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/n/nettle/libnettle8_3.8.1-2_i386.deb",
+      "SHA256": "3e928be29ce533c1e2d9e1bdf520a2925688b01b329533e71551ebfab7f6a402",
+      "Size": "301444"
+    },
+    {
+      "Package": "libnumber-compare-perl",
+      "Version": "0.03-3",
+      "Architecture": "all",
+      "Filename": "pool/main/libn/libnumber-compare-perl/libnumber-compare-perl_0.03-3_all.deb",
+      "SHA256": "cf95662e27037d92c582647400bb1ca7a6dfd2eb26eee5b968b23263cd4976dc",
+      "Size": "6332"
+    },
+    {
+      "Package": "libogg0",
+      "Version": "1.3.5-3",
+      "Architecture": "i386",
+      "Filename": "pool/main/libo/libogg/libogg0_1.3.5-3_i386.deb",
+      "SHA256": "2914d7e7a37d8e82339cebc43b0b4f71b561623dceb5ebe12156837e3de86318",
+      "Size": "24112"
+    },
+    {
+      "Package": "libopengl0",
+      "Version": "1.6.0-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libg/libglvnd/libopengl0_1.6.0-1_i386.deb",
+      "SHA256": "8d44bb3c7412f950990cc80410277c0937eac9505aef1628b98a28852ae4f7f4",
+      "Size": "29224"
+    },
+    {
+      "Package": "libopus0",
+      "Version": "1.3.1-3",
+      "Architecture": "i386",
+      "Filename": "pool/main/o/opus/libopus0_1.3.1-3_i386.deb",
+      "SHA256": "eec578cb2f9e67fdbd08ee21d187f19ae6698494dfc46e71d2f7ba231d561f71",
+      "Size": "195236"
+    },
+    {
+      "Package": "liborc-0.4-0",
+      "Version": "1:0.4.33-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/o/orc/liborc-0.4-0_0.4.33-2_i386.deb",
+      "SHA256": "60f4342f9ddd8b65de91bb7c66fb8c711b04db8ba309aadb04a91bc023b29c52",
+      "Size": "173208"
+    },
+    {
+      "Package": "libp11-kit0",
+      "Version": "0.24.1-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/p/p11-kit/libp11-kit0_0.24.1-2_i386.deb",
+      "SHA256": "f8e5a6f2201eb0317e6149ec95fc08e5c6879fe1247e729e0635dfd9c9f063b3",
+      "Size": "335372"
+    },
+    {
+      "Package": "libpam-modules",
+      "Version": "1.5.2-6+deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/p/pam/libpam-modules_1.5.2-6+deb12u2_i386.deb",
+      "SHA256": "6579b2eefe16030bb313162d535a76b4aa3b43fc7a8dee1e3ec2504bb730e1cf",
+      "Size": "304116"
+    },
+    {
+      "Package": "libpam-modules-bin",
+      "Version": "1.5.2-6+deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/p/pam/libpam-modules-bin_1.5.2-6+deb12u2_i386.deb",
+      "SHA256": "927d3b67232fcb5bfe03855dffa1833fee3185be55f8ab4368717025c8187567",
+      "Size": "77664"
+    },
+    {
+      "Package": "libpam-runtime",
+      "Version": "1.5.2-6+deb12u2",
+      "Architecture": "all",
+      "Filename": "pool/main/p/pam/libpam-runtime_1.5.2-6+deb12u2_all.deb",
+      "SHA256": "7a4f26d54c1e3ee8c68095f9d9013d13dd89a33ff78ef87330d21f21235fc278",
+      "Size": "160936"
+    },
+    {
+      "Package": "libpam0g",
+      "Version": "1.5.2-6+deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/p/pam/libpam0g_1.5.2-6+deb12u2_i386.deb",
+      "SHA256": "cc8cbc1ff71392e9e65f464d3fea43d8c8b3e18d0b37b7adc8531c42b128eb39",
+      "Size": "95052"
+    },
+    {
+      "Package": "libpciaccess0",
+      "Version": "0.17-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/libp/libpciaccess/libpciaccess0_0.17-2_i386.deb",
+      "SHA256": "24b690b1045c2d4403103348abfba74d5d58b5e29da00b798b7bd55d0aa1e28a",
+      "Size": "53412"
+    },
+    {
+      "Package": "libpcre2-8-0",
+      "Version": "10.42-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/p/pcre2/libpcre2-8-0_10.42-1_i386.deb",
+      "SHA256": "f5485ecd3a5ba7bdb7de1cb502165f20fd7e1f7b9a4988ab7bdb89c58aa1596b",
+      "Size": "258736"
+    },
+    {
+      "Package": "libperl5.36",
+      "Version": "5.36.0-7+deb12u3",
+      "Architecture": "i386",
+      "Filename": "pool/main/p/perl/libperl5.36_5.36.0-7+deb12u3_i386.deb",
+      "SHA256": "4f19a777307cfd42571721bb2a4d6a7812a96613b0e84191faa5ca6ae8aaafbd",
+      "Size": "3830616"
+    },
+    {
+      "Package": "libpng16-16",
+      "Version": "1.6.39-2+deb12u5",
+      "Architecture": "i386",
+      "Filename": "pool/main/libp/libpng1.6/libpng16-16_1.6.39-2+deb12u5_i386.deb",
+      "SHA256": "6b18ebe0faab22a7cb6d031bc3dffb9c572277c6501ca7b51fbe480a90b2b4da",
+      "Size": "284712"
+    },
+    {
+      "Package": "libpulse0",
+      "Version": "16.1+dfsg1-2+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/p/pulseaudio/libpulse0_16.1+dfsg1-2+b1_i386.deb",
+      "SHA256": "fc8cac04e3cd077b70f94eb1fd6cd42b4c5f7aae27cda7bc0c5bcea307537056",
+      "Size": "274716"
+    },
+    {
+      "Package": "libreadline8",
+      "Version": "8.2-1.3",
+      "Architecture": "i386",
+      "Filename": "pool/main/r/readline/libreadline8_8.2-1.3_i386.deb",
+      "SHA256": "2350f3fb02ac8f3ccc827146bfdfd2390fce544c351d679f25adbe17906b49e2",
+      "Size": "170560"
+    },
+    {
+      "Package": "libsamplerate0",
+      "Version": "0.2.2-3",
+      "Architecture": "i386",
+      "Filename": "pool/main/libs/libsamplerate/libsamplerate0_0.2.2-3_i386.deb",
+      "SHA256": "ebcdf65728c656531da45deae996b08c4ea93113427d41dc1762dd74d13a74e9",
+      "Size": "952388"
+    },
+    {
+      "Package": "libsasl2-2",
+      "Version": "2.1.28+dfsg-10",
+      "Architecture": "i386",
+      "Filename": "pool/main/c/cyrus-sasl2/libsasl2-2_2.1.28+dfsg-10_i386.deb",
+      "SHA256": "25ed878313d29fd1466494f81a9240182a272623bf5d1777c59ecd28108359dd",
+      "Size": "62732"
+    },
+    {
+      "Package": "libsasl2-modules-db",
+      "Version": "2.1.28+dfsg-10",
+      "Architecture": "i386",
+      "Filename": "pool/main/c/cyrus-sasl2/libsasl2-modules-db_2.1.28+dfsg-10_i386.deb",
+      "SHA256": "64fc05a296e61b44356aaaa741115cc15951ffdd4fad0a76a8bfac41d78c17e0",
+      "Size": "21356"
+    },
+    {
+      "Package": "libsdl2-2.0-0",
+      "Version": "2.26.5+dfsg-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libs/libsdl2/libsdl2-2.0-0_2.26.5+dfsg-1_i386.deb",
+      "SHA256": "ba21afbcaffdf4b2adc4d113fcc3e0d398d6e267e169aa304409a33e05e05fd0",
+      "Size": "645596"
+    },
+    {
+      "Package": "libselinux1",
+      "Version": "3.4-1+b6",
+      "Architecture": "i386",
+      "Filename": "pool/main/libs/libselinux/libselinux1_3.4-1+b6_i386.deb",
+      "SHA256": "1af838cdb8342802e3fdbf334f75c42d3027246bcec72f2c2ca26a996014f143",
+      "Size": "77600"
+    },
+    {
+      "Package": "libsensors-config",
+      "Version": "1:3.6.0-7.1",
+      "Architecture": "all",
+      "Filename": "pool/main/l/lm-sensors/libsensors-config_3.6.0-7.1_all.deb",
+      "SHA256": "7f3c9fbd822858a9e30335e4a7f66c9468962eb26cd375b93bc8b789660bf02f",
+      "Size": "14252"
+    },
+    {
+      "Package": "libsensors5",
+      "Version": "1:3.6.0-7.1",
+      "Architecture": "i386",
+      "Filename": "pool/main/l/lm-sensors/libsensors5_3.6.0-7.1_i386.deb",
+      "SHA256": "fd15c95bacd6dfd3cb389296079a9a9abfd66b60af7aed674fe179db2ada869b",
+      "Size": "35108"
+    },
+    {
+      "Package": "libsigsegv2",
+      "Version": "2.14-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libs/libsigsegv/libsigsegv2_2.14-1_i386.deb",
+      "SHA256": "a03c738134bd778a7a30dd0b9ddb134c34718d3e1e752cf4684cadad716768da",
+      "Size": "37520"
+    },
+    {
+      "Package": "libsmartcols1",
+      "Version": "2.38.1-5+deb12u3",
+      "Architecture": "i386",
+      "Filename": "pool/main/u/util-linux/libsmartcols1_2.38.1-5+deb12u3_i386.deb",
+      "SHA256": "37087d47b37d8e8a2af4e10f31c55246d4f267039259496bf9102c141473ecae",
+      "Size": "112992"
+    },
+    {
+      "Package": "libsndfile1",
+      "Version": "1.2.0-1+deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libs/libsndfile/libsndfile1_1.2.0-1+deb12u1_i386.deb",
+      "SHA256": "6cf51c091b37c866d9a7aa0bb5011c1e93546cff6fc96827aaaf906eedc7fbd5",
+      "Size": "219504"
+    },
+    {
+      "Package": "libssl3",
+      "Version": "3.0.20-1~deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/o/openssl/libssl3_3.0.20-1~deb12u2_i386.deb",
+      "SHA256": "dd62209dd6c12bb9240f4fab882b7d4e16e7d5f00f31304b8d9c35c5d431b662",
+      "Size": "2040268"
+    },
+    {
+      "Package": "libstb0",
+      "Version": "0.0~git20220908.8b5f1f3+ds-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libs/libstb/libstb0_0.0~git20220908.8b5f1f3+ds-1_i386.deb",
+      "SHA256": "c795892147f76b48b4d24f2c933028abb559456f499cb3e63508c5266c53e6c5",
+      "Size": "214860"
+    },
+    {
+      "Package": "libstdc++6",
+      "Version": "12.2.0-14+deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/g/gcc-12/libstdc++6_12.2.0-14+deb12u1_i386.deb",
+      "SHA256": "a262f9ad4e4b4adcb6a2663051e36e6c117159b048ae7ce8d4af215e90de3e5e",
+      "Size": "661256"
+    },
+    {
+      "Package": "libsystemd0",
+      "Version": "252.39-1~deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/s/systemd/libsystemd0_252.39-1~deb12u2_i386.deb",
+      "SHA256": "0b28141a9c39a6be717b1e561d61cf8301a740182f480a246d4664e3aec52a41",
+      "Size": "353668"
+    },
+    {
+      "Package": "libtasn1-6",
+      "Version": "4.19.0-2+deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libt/libtasn1-6/libtasn1-6_4.19.0-2+deb12u1_i386.deb",
+      "SHA256": "b21b8068b333245ddeaafd2903f55f7b986217e80e060670f21af23b19cf8a04",
+      "Size": "50368"
+    },
+    {
+      "Package": "libtext-glob-perl",
+      "Version": "0.11-3",
+      "Architecture": "all",
+      "Filename": "pool/main/libt/libtext-glob-perl/libtext-glob-perl_0.11-3_all.deb",
+      "SHA256": "b0f1a40c5b26f4e4c83a4f8e1768fcf50ae9aac84b7f807ccb38123b50396f64",
+      "Size": "7676"
+    },
+    {
+      "Package": "libtinfo6",
+      "Version": "6.4-4",
+      "Architecture": "i386",
+      "Filename": "pool/main/n/ncurses/libtinfo6_6.4-4_i386.deb",
+      "SHA256": "d6de1d8daeadda8ba57f86d42273919fba9e57f699036b7c51062d91778f4a16",
+      "Size": "332836"
+    },
+    {
+      "Package": "libudev1",
+      "Version": "252.39-1~deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/s/systemd/libudev1_252.39-1~deb12u2_i386.deb",
+      "SHA256": "4c7b427632d2ce9ac822cb00a8376e79edbe42dadc0414629de27885e82d13df",
+      "Size": "112592"
+    },
+    {
+      "Package": "libunistring2",
+      "Version": "1.0-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/libu/libunistring/libunistring2_1.0-2_i386.deb",
+      "SHA256": "04aed8ddaa8f92fcdb378bd92eb23a78bda0f3e3be59501329b1968362492781",
+      "Size": "435364"
+    },
+    {
+      "Package": "libunwind8",
+      "Version": "1.6.2-3",
+      "Architecture": "i386",
+      "Filename": "pool/main/libu/libunwind/libunwind8_1.6.2-3_i386.deb",
+      "SHA256": "39d3ddf6f813d3137f70fc3c05f6cfb6b3ad17251430df7cef7463b1adf6d29a",
+      "Size": "49020"
+    },
+    {
+      "Package": "libusb-1.0-0",
+      "Version": "2:1.0.26-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libu/libusb-1.0/libusb-1.0-0_1.0.26-1_i386.deb",
+      "SHA256": "c4e1a66b847160bd3826d5e5e66c86e0b8aafdfe9b29802831068e242080fab5",
+      "Size": "65588"
+    },
+    {
+      "Package": "libuuid1",
+      "Version": "2.38.1-5+deb12u3",
+      "Architecture": "i386",
+      "Filename": "pool/main/u/util-linux/libuuid1_2.38.1-5+deb12u3_i386.deb",
+      "SHA256": "eb665b48c1a021ee029ce72400623eba45cac853e832f908d72fb48fa428a228",
+      "Size": "29764"
+    },
+    {
+      "Package": "libvorbis0a",
+      "Version": "1.3.7-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libv/libvorbis/libvorbis0a_1.3.7-1_i386.deb",
+      "SHA256": "56bb3970d0a9fbf07c6d027b8ab8fecd386b47e14bce7fb3e2ac93a0abe7f7d7",
+      "Size": "91876"
+    },
+    {
+      "Package": "libvorbisenc2",
+      "Version": "1.3.7-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libv/libvorbis/libvorbisenc2_1.3.7-1_i386.deb",
+      "SHA256": "04de77bb41d5062f135ebebf210f8f558080a4c5b8ba9cc216883c957207fb7e",
+      "Size": "74636"
+    },
+    {
+      "Package": "libvulkan1",
+      "Version": "1.3.239.0-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/v/vulkan-loader/libvulkan1_1.3.239.0-1_i386.deb",
+      "SHA256": "a0b91b40d5e6cd29993a66f0a922d455cebdcf770f43ca14c60916c3bdc18284",
+      "Size": "124720"
+    },
+    {
+      "Package": "libwayland-client0",
+      "Version": "1.21.0-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/w/wayland/libwayland-client0_1.21.0-1_i386.deb",
+      "SHA256": "1454b74db0b175bd4ef2b14ca6e66269e5d05e1bafa4fdaa6efa15424872061a",
+      "Size": "29004"
+    },
+    {
+      "Package": "libwayland-cursor0",
+      "Version": "1.21.0-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/w/wayland/libwayland-cursor0_1.21.0-1_i386.deb",
+      "SHA256": "5ea0a94c004d546fc41e426a47269b4251af8a0e691db57a011d72f43c62d3b7",
+      "Size": "15008"
+    },
+    {
+      "Package": "libwayland-egl1",
+      "Version": "1.21.0-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/w/wayland/libwayland-egl1_1.21.0-1_i386.deb",
+      "SHA256": "0b73ffd5ddd6b3c6fbbd74dc0b5d8259614515e89e791fafe3472168f6b0149c",
+      "Size": "8740"
+    },
+    {
+      "Package": "libwayland-server0",
+      "Version": "1.21.0-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/w/wayland/libwayland-server0_1.21.0-1_i386.deb",
+      "SHA256": "77a4e91792cfd2a48ee764659e28b301147af7968e7169c92477fab529f3ae13",
+      "Size": "37356"
+    },
+    {
+      "Package": "libx11-6",
+      "Version": "2:1.8.4-2+deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libx11/libx11-6_1.8.4-2+deb12u2_i386.deb",
+      "SHA256": "df42dab90a6f0d064ba0aa9f0857056021b1d0c37c82ac495b83a953a5e52799",
+      "Size": "782456"
+    },
+    {
+      "Package": "libx11-data",
+      "Version": "2:1.8.4-2+deb12u2",
+      "Architecture": "all",
+      "Filename": "pool/main/libx/libx11/libx11-data_1.8.4-2+deb12u2_all.deb",
+      "SHA256": "987a848aeb1c358e4186368871b0526f10bb14c6b53214ab3bf8b69abb830191",
+      "Size": "291884"
+    },
+    {
+      "Package": "libx11-xcb1",
+      "Version": "2:1.8.4-2+deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libx11/libx11-xcb1_1.8.4-2+deb12u2_i386.deb",
+      "SHA256": "4d96d62f7204767e68d936648c70e717f6d5915b03f74ee159140111dbd0062c",
+      "Size": "192380"
+    },
+    {
+      "Package": "libxau6",
+      "Version": "1:1.0.9-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxau/libxau6_1.0.9-1_i386.deb",
+      "SHA256": "3003e98e7ecef061ec2f1df1fc106f55b9c051469bc2ab4be743b85851ea7d25",
+      "Size": "20004"
+    },
+    {
+      "Package": "libxcb-dri2-0",
+      "Version": "1.15-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcb/libxcb-dri2-0_1.15-1_i386.deb",
+      "SHA256": "035ee3f61661486fa13927a19120de9ddfb08694781db055b113384c8da05e9d",
+      "Size": "107148"
+    },
+    {
+      "Package": "libxcb-dri3-0",
+      "Version": "1.15-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcb/libxcb-dri3-0_1.15-1_i386.deb",
+      "SHA256": "2142f830d1d7ab016f79e026a13100f6622e113405402a2e02d9dea0ba381e41",
+      "Size": "107016"
+    },
+    {
+      "Package": "libxcb-glx0",
+      "Version": "1.15-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcb/libxcb-glx0_1.15-1_i386.deb",
+      "SHA256": "46baab50fae8c6c2c5ce4413c5d81f8710d75cc92e84c43903f83a8039928e51",
+      "Size": "123764"
+    },
+    {
+      "Package": "libxcb-present0",
+      "Version": "1.15-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcb/libxcb-present0_1.15-1_i386.deb",
+      "SHA256": "6160f8121510d59d5b1c1fc7d94695954272205b577dbcf82037c936b40f1974",
+      "Size": "105540"
+    },
+    {
+      "Package": "libxcb-randr0",
+      "Version": "1.15-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcb/libxcb-randr0_1.15-1_i386.deb",
+      "SHA256": "d8b9bfb75a1ce0dfa822c06ba62c9db9b995557d8a0f070542690362869ca94a",
+      "Size": "118224"
+    },
+    {
+      "Package": "libxcb-render0",
+      "Version": "1.15-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcb/libxcb-render0_1.15-1_i386.deb",
+      "SHA256": "11addf305dc9ac23c78694517b272f6b4dee6d2e9d89497f1da6221fd93e92c6",
+      "Size": "115916"
+    },
+    {
+      "Package": "libxcb-shape0",
+      "Version": "1.15-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcb/libxcb-shape0_1.15-1_i386.deb",
+      "SHA256": "ad40c70d6578d1c2517f07d91aad293a54b73f93a3fa5d7fc2227ad9bff188a4",
+      "Size": "105976"
+    },
+    {
+      "Package": "libxcb-shm0",
+      "Version": "1.15-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcb/libxcb-shm0_1.15-1_i386.deb",
+      "SHA256": "c9071375b6e4b672cef68cef9dc6b4fe35fcca1424d1a544a027589aa9dc37b4",
+      "Size": "105592"
+    },
+    {
+      "Package": "libxcb-sync1",
+      "Version": "1.15-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcb/libxcb-sync1_1.15-1_i386.deb",
+      "SHA256": "100459b1552d17ed5a32e02d1ef8f6c16814c64a656980155744382fe5b454e9",
+      "Size": "109052"
+    },
+    {
+      "Package": "libxcb-xfixes0",
+      "Version": "1.15-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcb/libxcb-xfixes0_1.15-1_i386.deb",
+      "SHA256": "a2cd10b18bce111a6ebd7a4a1737e35e50cf2c7dd76cd0fed9be5b0f2248063e",
+      "Size": "109832"
+    },
+    {
+      "Package": "libxcb-xinput0",
+      "Version": "1.15-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcb/libxcb-xinput0_1.15-1_i386.deb",
+      "SHA256": "2f675ba9ee721c7bf7b5b0effb7f5304db6447adc3da9ebc8cd2116c0e40b3d3",
+      "Size": "134320"
+    },
+    {
+      "Package": "libxcb-xkb1",
+      "Version": "1.15-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcb/libxcb-xkb1_1.15-1_i386.deb",
+      "SHA256": "fa2d29707f6b8af4164a1f27e0f0f662deb73af4199d695d27400d2a2c530d7c",
+      "Size": "130784"
+    },
+    {
+      "Package": "libxcb1",
+      "Version": "1.15-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcb/libxcb1_1.15-1_i386.deb",
+      "SHA256": "58eac13b8d4614a9804b8fbfd8090a4da725ee70ebda435cb807144348d8a216",
+      "Size": "148040"
+    },
+    {
+      "Package": "libxcomposite1",
+      "Version": "1:0.4.5-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcomposite/libxcomposite1_0.4.5-1_i386.deb",
+      "SHA256": "0ee1b09337cd00581f2923170be8d0334f60614edfd2b0754b9aef7e0d087178",
+      "Size": "16884"
+    },
+    {
+      "Package": "libxcursor1",
+      "Version": "1:1.2.1-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxcursor/libxcursor1_1.2.1-1_i386.deb",
+      "SHA256": "6a9b8a2db0884bc2e8335a845433ee7bebace56621d3c65f7134578c455d587c",
+      "Size": "42360"
+    },
+    {
+      "Package": "libxdamage1",
+      "Version": "1:1.1.6-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxdamage/libxdamage1_1.1.6-1_i386.deb",
+      "SHA256": "a070323379f77a7712a4070cc0bba7756ca8012d11519b463a9f5c7a8e182c35",
+      "Size": "15336"
+    },
+    {
+      "Package": "libxdmcp6",
+      "Version": "1:1.1.2-3",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxdmcp/libxdmcp6_1.1.2-3_i386.deb",
+      "SHA256": "186935868181faae5f7956ab250a7a135b28d139d163a575050ad31bbfd56e33",
+      "Size": "26684"
+    },
+    {
+      "Package": "libxext6",
+      "Version": "2:1.3.4-1+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxext/libxext6_1.3.4-1+b1_i386.deb",
+      "SHA256": "ebb222c1d9c1fbb98d1663e8f18f7b9fd4747133494cec8c566a86037c5f26cf",
+      "Size": "55260"
+    },
+    {
+      "Package": "libxfixes3",
+      "Version": "1:6.0.0-2",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxfixes/libxfixes3_6.0.0-2_i386.deb",
+      "SHA256": "35539777d881fbff6f93a71571fb065932efa1bf2392cc3a19b33df996352249",
+      "Size": "23044"
+    },
+    {
+      "Package": "libxi6",
+      "Version": "2:1.8-1+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxi/libxi6_1.8-1+b1_i386.deb",
+      "SHA256": "bd083eb583445cc13138520ce8b0753bed467bf9582eb75a286615a2833c4aa9",
+      "Size": "86184"
+    },
+    {
+      "Package": "libxinerama1",
+      "Version": "2:1.1.4-3",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxinerama/libxinerama1_1.1.4-3_i386.deb",
+      "SHA256": "8640bf38f7c6f948eb88a94ac6192c6b726506fa6e2316b0b061fde3e00d0154",
+      "Size": "18056"
+    },
+    {
+      "Package": "libxkbcommon-x11-0",
+      "Version": "1.5.0-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxkbcommon/libxkbcommon-x11-0_1.5.0-1_i386.deb",
+      "SHA256": "41ec0b5b3b272a086ec791af585a710249e978e0a39d4c02bcb4db9eba1dfcb5",
+      "Size": "16520"
+    },
+    {
+      "Package": "libxkbcommon0",
+      "Version": "1.5.0-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxkbcommon/libxkbcommon0_1.5.0-1_i386.deb",
+      "SHA256": "9fa31632c7e6fdb3e1389d54648f09bacd209ce319f61449c20c6680a2db7b59",
+      "Size": "111976"
+    },
+    {
+      "Package": "libxml2",
+      "Version": "2.9.14+dfsg-1.3~deb12u6",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxml2/libxml2_2.9.14+dfsg-1.3~deb12u6_i386.deb",
+      "SHA256": "56e525a42ebec9e88ebcbf352c72d98dc0536557dc3459fce97f3e28d8ec89df",
+      "Size": "722380"
+    },
+    {
+      "Package": "libxrandr2",
+      "Version": "2:1.5.2-2+b1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxrandr/libxrandr2_1.5.2-2+b1_i386.deb",
+      "SHA256": "1f619d4db7107c0c6344183e5e0254c6ee8d4da74d7ee46f52cdef327354fd4b",
+      "Size": "40820"
+    },
+    {
+      "Package": "libxrender1",
+      "Version": "1:0.9.10-1.1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxrender/libxrender1_0.9.10-1.1_i386.deb",
+      "SHA256": "5368cbe5f3a78f6518e156536676c3acd7d596d45612c23c1c4bd04f1886e6c7",
+      "Size": "34116"
+    },
+    {
+      "Package": "libxshmfence1",
+      "Version": "1.3-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxshmfence/libxshmfence1_1.3-1_i386.deb",
+      "SHA256": "828d6a5e40fd9d084770b25ddf37d3e688e0aa7c4e4079913f225d7bb25a33e2",
+      "Size": "8976"
+    },
+    {
+      "Package": "libxss1",
+      "Version": "1:1.2.3-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxss/libxss1_1.2.3-1_i386.deb",
+      "SHA256": "eb50d23f8e849a7f86a6313f3e48c5c1fbf6cf82ca34ea5ef32bc99ae980c64a",
+      "Size": "18084"
+    },
+    {
+      "Package": "libxxf86vm1",
+      "Version": "1:1.1.4-1+b2",
+      "Architecture": "i386",
+      "Filename": "pool/main/libx/libxxf86vm/libxxf86vm1_1.1.4-1+b2_i386.deb",
+      "SHA256": "42f33f431d669d23cdb5912e804f6a694200b4ea51fca6ca283c6a5804a0f9dc",
+      "Size": "21684"
+    },
+    {
+      "Package": "libz3-4",
+      "Version": "4.8.12-3.1",
+      "Architecture": "i386",
+      "Filename": "pool/main/z/z3/libz3-4_4.8.12-3.1_i386.deb",
+      "SHA256": "e8836fe68ad6165e22b215a18a07305a92ef30b86f4cc544052543033d0e3b0a",
+      "Size": "7853080"
+    },
+    {
+      "Package": "libzstd1",
+      "Version": "1.5.4+dfsg2-5",
+      "Architecture": "i386",
+      "Filename": "pool/main/libz/libzstd/libzstd1_1.5.4+dfsg2-5_i386.deb",
+      "SHA256": "b9009648837c1fa095ca3b79eec3e6358df3946dd0a70c0f66ec3558695af8d5",
+      "Size": "274116"
+    },
+    {
+      "Package": "login",
+      "Version": "1:4.13+dfsg1-1+deb12u2",
+      "Architecture": "i386",
+      "Filename": "pool/main/s/shadow/login_4.13+dfsg1-1+deb12u2_i386.deb",
+      "SHA256": "b5a6274eef372e9adfc1f5938b6048a83f26efc2d0bc5f3a60aa176ff5a2ea7e",
+      "Size": "617232"
+    },
+    {
+      "Package": "lsb-base",
+      "Version": "11.6",
+      "Architecture": "all",
+      "Filename": "pool/main/l/lsb/lsb-base_11.6_all.deb",
+      "SHA256": "f8bedd167280e76636df3a1bc023cd2906d458916c1af4c1d7912c5b971fc642",
+      "Size": "4584"
+    },
+    {
+      "Package": "ncurses-base",
+      "Version": "6.4-4",
+      "Architecture": "all",
+      "Filename": "pool/main/n/ncurses/ncurses-base_6.4-4_all.deb",
+      "SHA256": "bfd1d89f833c09a28b062ee916495cf69649ca2bf529532476c7b69d75d24909",
+      "Size": "261308"
+    },
+    {
+      "Package": "ncurses-bin",
+      "Version": "6.4-4",
+      "Architecture": "i386",
+      "Filename": "pool/main/n/ncurses/ncurses-bin_6.4-4_i386.deb",
+      "SHA256": "9210fd8a83f8be52a821f8765cdd2f49a855b1a85a1850642510b2a4c0894cd8",
+      "Size": "423924"
+    },
+    {
+      "Package": "perl",
+      "Version": "5.36.0-7+deb12u3",
+      "Architecture": "i386",
+      "Filename": "pool/main/p/perl/perl_5.36.0-7+deb12u3_i386.deb",
+      "SHA256": "b54db11c8193290bdd8f1b221148201bcb9164f928c8ef23603875f33a1d75a1",
+      "Size": "238896"
+    },
+    {
+      "Package": "perl-base",
+      "Version": "5.36.0-7+deb12u3",
+      "Architecture": "i386",
+      "Filename": "pool/main/p/perl/perl-base_5.36.0-7+deb12u3_i386.deb",
+      "SHA256": "f15d6da0ea342f66183bcfa8187a6ac68da884da2f86dc48b23134515dc3ca88",
+      "Size": "1712356"
+    },
+    {
+      "Package": "perl-modules-5.36",
+      "Version": "5.36.0-7+deb12u3",
+      "Architecture": "all",
+      "Filename": "pool/main/p/perl/perl-modules-5.36_5.36.0-7+deb12u3_all.deb",
+      "SHA256": "3d237ccb1ea32727b6573d43c67d78337aa928a81148d36cef54b369a07c240a",
+      "Size": "2815332"
+    },
+    {
+      "Package": "readline-common",
+      "Version": "8.2-1.3",
+      "Architecture": "all",
+      "Filename": "pool/main/r/readline/readline-common_8.2-1.3_all.deb",
+      "SHA256": "69317523fe56429aa361545416ad339d138c1500e5a604856a80dd9074b4e35c",
+      "Size": "68988"
+    },
+    {
+      "Package": "sed",
+      "Version": "4.9-1+deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/s/sed/sed_4.9-1+deb12u1_i386.deb",
+      "SHA256": "2743cbbe3fe82ef1a4b7e5541d0fa75661f1cba8889072853dd08a53d0e3fb10",
+      "Size": "332776"
+    },
+    {
+      "Package": "sysvinit-utils",
+      "Version": "3.06-4",
+      "Architecture": "i386",
+      "Filename": "pool/main/s/sysvinit/sysvinit-utils_3.06-4_i386.deb",
+      "SHA256": "ee0c29862d479abd54577b78a7514f0f9a080f372a692c8b2aaedab599895235",
+      "Size": "31640"
+    },
+    {
+      "Package": "tar",
+      "Version": "1.34+dfsg-1.2+deb12u1",
+      "Architecture": "i386",
+      "Filename": "pool/main/t/tar/tar_1.34+dfsg-1.2+deb12u1_i386.deb",
+      "SHA256": "5fb059f253237802ed229f5f77255722cc1761955a3d433621956a15d06b5d17",
+      "Size": "860692"
+    },
+    {
+      "Package": "usrmerge",
+      "Version": "37~deb12u1",
+      "Architecture": "all",
+      "Filename": "pool/main/u/usrmerge/usrmerge_37~deb12u1_all.deb",
+      "SHA256": "8a25318213244f075b56363408c87a519ed8cef24b270c3d045ef35d695de13a",
+      "Size": "13336"
+    },
+    {
+      "Package": "util-linux",
+      "Version": "2.38.1-5+deb12u3",
+      "Architecture": "i386",
+      "Filename": "pool/main/u/util-linux/util-linux_2.38.1-5+deb12u3_i386.deb",
+      "SHA256": "537119c7d753e4ec43808c078140a9b2d261f27d2244ead15903419e3d5e9bdd",
+      "Size": "1205532"
+    },
+    {
+      "Package": "util-linux-extra",
+      "Version": "2.38.1-5+deb12u3",
+      "Architecture": "i386",
+      "Filename": "pool/main/u/util-linux/util-linux-extra_2.38.1-5+deb12u3_i386.deb",
+      "SHA256": "2eb5c2f8e784f263d4199080317f1f0674d78f81713205cf8adfe929381fffd6",
+      "Size": "116992"
+    },
+    {
+      "Package": "x11-common",
+      "Version": "1:7.7+23",
+      "Architecture": "all",
+      "Filename": "pool/main/x/xorg/x11-common_7.7+23_all.deb",
+      "SHA256": "fc97c2f4495eb33a77501c7960928c0d2001e5c4b2aa438f1713e2082c23bacd",
+      "Size": "252272"
+    },
+    {
+      "Package": "xkb-data",
+      "Version": "2.35.1-1",
+      "Architecture": "all",
+      "Filename": "pool/main/x/xkeyboard-config/xkb-data_2.35.1-1_all.deb",
+      "SHA256": "28a79c61b785f403da93af58c39aed13c022032935e3e54362c6707169cfe982",
+      "Size": "763516"
+    },
+    {
+      "Package": "zlib1g",
+      "Version": "1:1.2.13.dfsg-1",
+      "Architecture": "i386",
+      "Filename": "pool/main/z/zlib/zlib1g_1.2.13.dfsg-1_i386.deb",
+      "SHA256": "3ca84a1245347652b7e1f8694db222851f7f1e7060515b21e1439b0cf84f96e1",
+      "Size": "82644"
+    }
+  ]
+}

@@ -1,16 +1,17 @@
 diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
-index 9761ae9bb..270d9bdcf 100644
+index d2fa10969a40f4a3ab5d063467f7a0cd06fd7a8e..2e8310dbc90c8cca8d2108c2c41ad53ea25bfda2 100644
 --- a/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
 +++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
-@@ -15,6 +15,7 @@ $end_info$
+@@ -15,6 +15,8 @@ $end_info$
  #if defined(__ANDROID__)
  #include "LinuxSyscalls/AndroidRootFSOpen.h"
  #endif
 +#include "LinuxSyscalls/VexaShmPath.h"
++#include "LinuxSyscalls/VexaTmpPath.h"
  #include "LinuxSyscalls/EmulatedFiles/EmulatedFiles.h"
  #include "LinuxSyscalls/Syscalls.h"
  #include "LinuxSyscalls/x64/Syscalls.h"
-@@ -891,6 +892,8 @@ bool FileManager::ReplaceEmuFd(int fd, int flags, uint32_t mode) {
+@@ -897,6 +899,8 @@ bool FileManager::ReplaceEmuFd(int fd, int flags, uint32_t mode) {
  }
  
  uint64_t FileManager::Open(const char* pathname, int flags, uint32_t mode) {
@@ -19,7 +20,7 @@ index 9761ae9bb..270d9bdcf 100644
    auto NewPath = GetSelf(pathname);
    const char* SelfPath = NewPath ? NewPath->data() : nullptr;
    int fd = -1;
-@@ -1166,6 +1169,8 @@ uint64_t FileManager::Readlinkat(int dirfd, const char* pathname, char* buf, siz
+@@ -1191,6 +1195,8 @@ uint64_t FileManager::Readlinkat(int dirfd, const char* pathname, char* buf, siz
  }
  
  uint64_t FileManager::Openat([[maybe_unused]] int dirfs, const char* pathname, int flags, uint32_t mode) {
@@ -28,7 +29,7 @@ index 9761ae9bb..270d9bdcf 100644
    auto NewPath = GetSelf(pathname);
    const char* SelfPath = NewPath ? NewPath->data() : nullptr;
  
-@@ -1202,6 +1207,9 @@ uint64_t FileManager::Openat([[maybe_unused]] int dirfs, const char* pathname, i
+@@ -1232,6 +1238,9 @@ uint64_t FileManager::Openat([[maybe_unused]] int dirfs, const char* pathname, i
  }
  
  uint64_t FileManager::Openat2(int dirfs, const char* pathname, FEX::HLE::open_how* how, size_t usize) {
@@ -39,7 +40,7 @@ index 9761ae9bb..270d9bdcf 100644
    const char* SelfPath = NewPath ? NewPath->data() : nullptr;
  
 diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FS.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FS.cpp
-index 44f71310c..b90b88a32 100644
+index 2735feed8c842ddd7472c7d39265a684b8ae9477..540cb909274aff110a0af955b2b5cfe45d8c0acc 100644
 --- a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FS.cpp
 +++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/FS.cpp
 @@ -7,6 +7,7 @@ $end_info$
@@ -50,15 +51,15 @@ index 44f71310c..b90b88a32 100644
  #include "LinuxSyscalls/x64/Syscalls.h"
  #include "LinuxSyscalls/x32/Syscalls.h"
  
-@@ -39,12 +40,22 @@ void RegisterFS(FEX::HLE::SyscallHandler* Handler) {
+@@ -42,12 +43,22 @@ void RegisterFS(FEX::HLE::SyscallHandler* Handler) {
    });
  
    REGISTER_SYSCALL_IMPL(link, [](FEXCore::Core::CpuStateFrame* Frame, const char* oldpath, const char* newpath) -> uint64_t {
 -    uint64_t Result = ::link(oldpath, newpath);
 +    // glibc sem_open publishes its temporary /dev/shm file with link().
-+    // Match the session-scoped mapping used by open and unlink.
-+    const auto oldShm = VexaPrivateShmPath(oldpath);
-+    const auto newShm = VexaPrivateShmPath(newpath);
++    // Match the mapping used by open and unlink.
++    const auto oldShm = VexaPrivatePath(oldpath);
++    const auto newShm = VexaPrivatePath(newpath);
 +    uint64_t Result = ::link(oldShm.empty() ? oldpath : oldShm.c_str(), newShm.empty() ? newpath : newShm.c_str());
 +#if defined(__ANDROID__)
 +    if (Result == uint64_t(-1) && (errno == EACCES || errno == EPERM) && !oldShm.empty() && !newShm.empty() &&
@@ -70,13 +71,13 @@ index 44f71310c..b90b88a32 100644
  
    REGISTER_SYSCALL_IMPL(unlink, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname) -> uint64_t {
 -    uint64_t Result = ::unlink(pathname);
-+    const auto path = VexaPrivateShmPath(pathname);
++    const auto path = VexaPrivatePath(pathname);
 +    uint64_t Result = ::unlink(path.empty() ? pathname : path.c_str());
      SYSCALL_ERRNO();
    });
  
 diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp
-index 5eb4ed77a..09681ab76 100644
+index 2c1041b118e818d541bfe77208e0fc794716192a..093418c0dc63ece443aad671181c30d29c49532d 100644
 --- a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp
 +++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Passthrough.cpp
 @@ -16,6 +16,7 @@ $end_info$
@@ -87,22 +88,31 @@ index 5eb4ed77a..09681ab76 100644
  
  namespace FEX::HLE {
  #ifdef ARCHITECTURE_arm64
-@@ -454,9 +455,25 @@ void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
+@@ -462,11 +463,41 @@ void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
+     SYSCALL_ERRNO();
    });
-   REGISTER_SYSCALL_IMPL(mknodat, SyscallPassthrough4<SYSCALL_DEF(mknodat)>);
    REGISTER_SYSCALL_IMPL(fchownat, SyscallPassthrough5<SYSCALL_DEF(fchownat)>);
 -  REGISTER_SYSCALL_IMPL(unlinkat, SyscallPassthrough3<SYSCALL_DEF(unlinkat)>);
+-  REGISTER_SYSCALL_IMPL(renameat, SyscallPassthrough4<SYSCALL_DEF(renameat)>);
+-  REGISTER_SYSCALL_IMPL(linkat, SyscallPassthrough5<SYSCALL_DEF(linkat)>);
+-  REGISTER_SYSCALL_IMPL(symlinkat, SyscallPassthrough3<SYSCALL_DEF(symlinkat)>);
+-  REGISTER_SYSCALL_IMPL(fchmodat, SyscallPassthrough3<SYSCALL_DEF(fchmodat)>);
 +  REGISTER_SYSCALL_IMPL(unlinkat, [](FEXCore::Core::CpuStateFrame*, int dirfd, const char* pathname, int flags) -> uint64_t {
-+    const auto path = VexaPrivateShmPath(pathname);
++    const auto path = VexaPrivatePath(pathname);
 +    uint64_t Result = ::syscall(SYSCALL_DEF(unlinkat), dirfd, path.empty() ? pathname : path.c_str(), flags);
 +    SYSCALL_ERRNO();
 +  });
-   REGISTER_SYSCALL_IMPL(renameat, SyscallPassthrough4<SYSCALL_DEF(renameat)>);
--  REGISTER_SYSCALL_IMPL(linkat, SyscallPassthrough5<SYSCALL_DEF(linkat)>);
++  REGISTER_SYSCALL_IMPL(renameat, [](FEXCore::Core::CpuStateFrame*, int olddirfd, const char* oldpath, int newdirfd, const char* newpath) -> uint64_t {
++    const auto oldPrivate = VexaPrivatePath(oldpath);
++    const auto newPrivate = VexaPrivatePath(newpath);
++    uint64_t Result = ::syscall(SYSCALL_DEF(renameat), olddirfd, oldPrivate.empty() ? oldpath : oldPrivate.c_str(), newdirfd,
++                                newPrivate.empty() ? newpath : newPrivate.c_str());
++    SYSCALL_ERRNO();
++  });
 +  REGISTER_SYSCALL_IMPL(linkat, [](FEXCore::Core::CpuStateFrame*, int olddirfd, const char* oldpath,
 +                                  int newdirfd, const char* newpath, int flags) -> uint64_t {
-+    const auto oldShm = VexaPrivateShmPath(oldpath);
-+    const auto newShm = VexaPrivateShmPath(newpath);
++    const auto oldShm = VexaPrivatePath(oldpath);
++    const auto newShm = VexaPrivatePath(newpath);
 +    uint64_t Result = ::linkat(olddirfd, oldShm.empty() ? oldpath : oldShm.c_str(),
 +                               newdirfd, newShm.empty() ? newpath : newShm.c_str(), flags);
 +#if defined(__ANDROID__)
@@ -112,25 +122,34 @@ index 5eb4ed77a..09681ab76 100644
 +#endif
 +    SYSCALL_ERRNO();
 +  });
-   REGISTER_SYSCALL_IMPL(symlinkat, SyscallPassthrough3<SYSCALL_DEF(symlinkat)>);
-   REGISTER_SYSCALL_IMPL(fchmodat, SyscallPassthrough3<SYSCALL_DEF(fchmodat)>);
++  REGISTER_SYSCALL_IMPL(symlinkat, [](FEXCore::Core::CpuStateFrame*, const char* target, int dirfd, const char* pathname) -> uint64_t {
++    const auto path = VexaPrivatePath(pathname);
++    uint64_t Result = ::syscall(SYSCALL_DEF(symlinkat), target, dirfd, path.empty() ? pathname : path.c_str());
++    SYSCALL_ERRNO();
++  });
++  REGISTER_SYSCALL_IMPL(fchmodat, [](FEXCore::Core::CpuStateFrame*, int dirfd, const char* pathname, mode_t mode) -> uint64_t {
++    const auto path = VexaPrivatePath(pathname);
++    uint64_t Result = ::syscall(SYSCALL_DEF(fchmodat), dirfd, path.empty() ? pathname : path.c_str(), mode);
++    SYSCALL_ERRNO();
++  });
    REGISTER_SYSCALL_IMPL(unshare, SyscallPassthrough1<SYSCALL_DEF(unshare)>);
+   REGISTER_SYSCALL_IMPL(splice, SyscallPassthrough6<SYSCALL_DEF(splice)>);
+   REGISTER_SYSCALL_IMPL(tee, SyscallPassthrough4<SYSCALL_DEF(tee)>);
 diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/VexaShmPath.h b/Source/Tools/LinuxEmulation/LinuxSyscalls/VexaShmPath.h
 new file mode 100644
-index 000000000..b307eec83
+index 0000000000000000000000000000000000000000..e6094ded17c384e4c39d78c69b894f7a92ee0a12
 --- /dev/null
 +++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/VexaShmPath.h
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,37 @@
 +// SPDX-License-Identifier: MIT
 +#pragma once
 +#include "LinuxSyscalls/Syscalls.h"
-+#include <cstdlib>
 +#include <cstring>
 +#include <string>
 +
 +namespace FEX::HLE {
 +// glibc implements POSIX shm with files in /dev/shm. Android has no such
-+// mount. Keep names shared between Wine processes in the private Proton rootfs.
++// mount. Keep the names in the private rootfs, for native guests and Wine alike.
 +// Unlike ordinary rootfs lookup, create, reopen and unlink must all agree.
 +// glibc sem_open publishes an initialized, already mmap'ed sem.XXXXXX.
 +// Android app domains deny hard links; atomic no-replace rename retains that
@@ -150,8 +169,7 @@ index 000000000..b307eec83
 +}
 +inline std::string VexaPrivateShmPath(const char* path) {
 +#if defined(__ANDROID__)
-+  const char* session = getenv("VEXA_COMPAT_SESSION");
-+  if (session && *session && path &&
++  if (path &&
 +      (strcmp(path, "/dev/shm") == 0 || strncmp(path, "/dev/shm/", 9) == 0)) {
 +    const auto root = _SyscallHandler->RootFSPath();
 +    if (!root.empty()) return std::string(root.c_str()) + path;

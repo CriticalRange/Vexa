@@ -193,6 +193,34 @@ void Vexa_GetDisplayPrefs(int *aspect, int *rate_hz) {
     if (rate_hz) *rate_hz = cached_rate;
 }
 
+// The player's "VSync off" switch (/tmp/vexa-vsync, "off"), asked before every
+// present and re-read at most every 250 ms so it works while the game runs.
+extern "C" __attribute__((visibility("default")))
+int Vexa_GetVsyncOff() {
+    static std::mutex mu;
+    static std::chrono::steady_clock::time_point last{};
+    static int cached = 0;
+    std::lock_guard<std::mutex> lock(mu);
+    const auto now = std::chrono::steady_clock::now();
+    if (last.time_since_epoch().count() == 0 || now - last > std::chrono::milliseconds(250)) {
+        last = now;
+        std::string root;
+        {
+            std::lock_guard<std::mutex> l2(g_mutex);
+            root = g_guest_rootfs;
+        }
+        cached = 0;
+        if (!root.empty()) {
+            if (FILE *f = std::fopen((root + "/tmp/vexa-vsync").c_str(), "r")) {
+                char buf[8] = {};
+                if (std::fgets(buf, sizeof(buf), f)) cached = std::strncmp(buf, "off", 3) == 0;
+                std::fclose(f);
+            }
+        }
+    }
+    return cached;
+}
+
 extern "C" __attribute__((visibility("default")))
 int g_Vexa_SDLContextCreated = 0;
 

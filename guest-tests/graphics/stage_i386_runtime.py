@@ -25,15 +25,20 @@ def elf(path):
     return data, (data[4], struct.unpack_from('<H', data, 18)[0])
 
 
-def needed(path):
+def needed(path, expected=(1, 3)):
+    """DT_NEEDED names of an ELF of the expected (class, machine)."""
     data, arch = elf(path)
-    if arch != (1, 3):
-        raise ValueError(f'Not ELF32 i386: {path}: {arch}')
-    phoff = struct.unpack_from('<I', data, 28)[0]
-    size, count = struct.unpack_from('<HH', data, 42)
+    if arch != expected:
+        raise ValueError(f'Unexpected architecture: {path}: {arch}, expected {expected}')
+    wide = arch[0] == 2
+    phoff = struct.unpack_from('<Q', data, 32)[0] if wide else struct.unpack_from('<I', data, 28)[0]
+    size, count = struct.unpack_from('<HH', data, 54 if wide else 42)
     loads, dynamic = [], None
     for i in range(count):
-        kind, offset, va, _, filesz, _, _, _ = struct.unpack_from('<8I', data, phoff + i * size)
+        if wide:
+            kind, _, offset, va, _, filesz = struct.unpack_from('<IIQQQQ', data, phoff + i * size)
+        else:
+            kind, offset, va, _, filesz = struct.unpack_from('<5I', data, phoff + i * size)
         if kind == 1:
             loads.append((va, offset, filesz))
         elif kind == 2:
@@ -41,8 +46,8 @@ def needed(path):
     if dynamic is None:
         return []
     offsets, strings = [], None
-    for offset in range(dynamic[0], sum(dynamic), 8):
-        tag, value = struct.unpack_from('<II', data, offset)
+    for offset in range(dynamic[0], sum(dynamic), 16 if wide else 8):
+        tag, value = struct.unpack_from('<QQ' if wide else '<II', data, offset)
         if tag == 0:
             break
         if tag == 1:
@@ -58,6 +63,10 @@ def needed(path):
     raise ValueError(f'Missing dynamic string table: {path}')
 
 
+# libGLU links to glvnd's libOpenGL; the GL thunk is overlaid at that name.
+THUNK_PROVIDED = {'libOpenGL.so.0'}
+
+
 def payloads():
     libdir = ROOT / 'rootfs/usr/lib/i386-linux-gnu'
     fakes = VEXA / 'guest-tests/x11-fake/i386'
@@ -69,12 +78,16 @@ def payloads():
     candidates.update({p.name: p for p in fakes.glob('*.so*')})
     seeds = ['ld-linux.so.2', 'libc.so.6', 'libm.so.6', 'libdl.so.2',
              'libpthread.so.0', 'librt.so.1', 'libresolv.so.2',
-             'libgcc_s.so.1', 'libstdc++.so.6', 'libSDL2-2.0.so.0']
+             'libgcc_s.so.1', 'libstdc++.so.6', 'libSDL2-2.0.so.0',
+             # System libraries that games expect instead of bundling them.
+             'libSDL-1.2.so.0', 'libGLU.so.1', 'libfreetype.so.6',
+             'libfontconfig.so.1', 'libz.so.1', 'libpng16.so.16',
+             'libjpeg.so.8', 'libogg.so.0', 'libvorbis.so.0', 'libvorbisfile.so.3']
     seeds += [p.name for p in fakes.glob('*.so*')]
     resolved = {}
 
     def add(name):
-        if name in resolved:
+        if name in resolved or name in THUNK_PROVIDED:
             return
         path = candidates.get(name)
         if path is None:

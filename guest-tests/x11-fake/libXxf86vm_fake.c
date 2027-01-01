@@ -233,3 +233,8 @@ Bool XF86VidModeSetViewPort(Display* dpy, int screen, int x, int y) {
   fprintf(stderr, "[VEXA][VIDMODE] set_view_port\n");
   return True;
 }
+
+/* Gamma ramps are not available; callers see a failed request. */
+void* XF86VidModeGetGammaRampSize(void) { return 0; }
+void* XF86VidModeGetGammaRamp(void) { return 0; }
+void* XF86VidModeSetGammaRamp(void) { return 0; }

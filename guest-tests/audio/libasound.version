@@ -1,18 +1,118 @@
-/* rc4 is listed first so those names are not also caught by snd_*.
-   Each symbol keeps a single version, which is the one dlsym uses. */
+/* The versions the symbols carry in alsa-lib 1.2.11. A versioned program only
+   binds to the exact version, so a name under the wrong one counts as missing.
+   Nodes stay even when no bridge symbol is in them: programs name them too. */
+ALSA_0.9.0 {
+  global:
+    snd_pcm_type_name;
+    snd_timer_params_get_exclusive;
+    snd_timer_params_get_filter;
+    snd_timer_params_set_exclusive;
+    snd_timer_params_set_filter;
+    snd_timer_query_info;
+    snd_timer_query_params;
+    snd_timer_query_status;
+};
+
 ALSA_0.9.0rc4 {
   global:
+    snd_pcm_hw_params_get_access;
     snd_pcm_hw_params_get_buffer_size;
+    snd_pcm_hw_params_get_buffer_size_max;
+    snd_pcm_hw_params_get_buffer_size_min;
+    snd_pcm_hw_params_get_buffer_time;
+    snd_pcm_hw_params_get_buffer_time_max;
+    snd_pcm_hw_params_get_buffer_time_min;
+    snd_pcm_hw_params_get_channels;
     snd_pcm_hw_params_get_channels_max;
     snd_pcm_hw_params_get_channels_min;
+    snd_pcm_hw_params_get_format;
     snd_pcm_hw_params_get_period_size;
+    snd_pcm_hw_params_get_period_size_max;
+    snd_pcm_hw_params_get_period_size_min;
+    snd_pcm_hw_params_get_period_time;
+    snd_pcm_hw_params_get_period_time_max;
+    snd_pcm_hw_params_get_period_time_min;
+    snd_pcm_hw_params_get_periods;
+    snd_pcm_hw_params_get_periods_max;
+    snd_pcm_hw_params_get_periods_min;
+    snd_pcm_hw_params_get_rate;
     snd_pcm_hw_params_get_rate_max;
     snd_pcm_hw_params_get_rate_min;
+    snd_pcm_hw_params_get_subformat;
+    snd_pcm_hw_params_get_tick_time;
+    snd_pcm_hw_params_get_tick_time_max;
+    snd_pcm_hw_params_get_tick_time_min;
+    snd_pcm_hw_params_set_access_first;
+    snd_pcm_hw_params_set_access_last;
+    snd_pcm_hw_params_set_buffer_size_first;
+    snd_pcm_hw_params_set_buffer_size_last;
     snd_pcm_hw_params_set_buffer_size_near;
-    snd_pcm_hw_params_set_period_time_near;
+    snd_pcm_hw_params_set_buffer_time_first;
+    snd_pcm_hw_params_set_buffer_time_last;
+    snd_pcm_hw_params_set_buffer_time_near;
+    snd_pcm_hw_params_set_channels_first;
+    snd_pcm_hw_params_set_channels_last;
+    snd_pcm_hw_params_set_channels_near;
+    snd_pcm_hw_params_set_format_first;
+    snd_pcm_hw_params_set_format_last;
+    snd_pcm_hw_params_set_period_size_first;
+    snd_pcm_hw_params_set_period_size_last;
     snd_pcm_hw_params_set_period_size_near;
+    snd_pcm_hw_params_set_period_time_first;
+    snd_pcm_hw_params_set_period_time_last;
+    snd_pcm_hw_params_set_period_time_near;
+    snd_pcm_hw_params_set_periods_first;
+    snd_pcm_hw_params_set_periods_last;
     snd_pcm_hw_params_set_periods_near;
+    snd_pcm_hw_params_set_rate_first;
+    snd_pcm_hw_params_set_rate_last;
     snd_pcm_hw_params_set_rate_near;
+    snd_pcm_hw_params_set_subformat_first;
+    snd_pcm_hw_params_set_subformat_last;
+    snd_pcm_hw_params_set_tick_time_first;
+    snd_pcm_hw_params_set_tick_time_last;
+    snd_pcm_hw_params_set_tick_time_near;
+    snd_pcm_sw_params_get_avail_min;
+    snd_pcm_sw_params_get_silence_size;
+    snd_pcm_sw_params_get_silence_threshold;
+    snd_pcm_sw_params_get_sleep_min;
+    snd_pcm_sw_params_get_start_threshold;
+    snd_pcm_sw_params_get_stop_threshold;
+    snd_pcm_sw_params_get_tstamp_mode;
+    snd_pcm_sw_params_get_xfer_align;
+};
+
+ALSA_0.9.0rc8 {
+  global:
+    snd_pcm_forward;
+    snd_pcm_status_get_htstamp;
+    snd_pcm_status_get_trigger_htstamp;
+};
+
+ALSA_0.9.3 {
+  global:
+    snd_ctl_elem_info_get_dimension;
+    snd_ctl_elem_info_get_dimensions;
+};
+
+ALSA_0.9.5 {
+};
+
+ALSA_0.9.7 {
+};
+
+ALSA_1.1.6 {
+  global:
+    snd_dlopen;
+};
+
+ALSA_1.2.6 {
+};
+
+ALSA_1.2.9 {
+};
+
+ALSA_1.2.10 {
 };
 
 ALSA_0.9 {

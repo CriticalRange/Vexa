@@ -1,9 +1,9 @@
 diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/AndroidRootFSOpen.h b/Source/Tools/LinuxEmulation/LinuxSyscalls/AndroidRootFSOpen.h
 new file mode 100644
-index 000000000..ecfe3e120
+index 0000000000000000000000000000000000000000..4ec550e64f28506195f81d992bba6789c7045298
 --- /dev/null
 +++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/AndroidRootFSOpen.h
-@@ -0,0 +1,401 @@
+@@ -0,0 +1,428 @@
 +// SPDX-License-Identifier: MIT
 +#pragma once
 +
@@ -19,10 +19,36 @@ index 000000000..ecfe3e120
 +#include <mutex>
 +#include <shared_mutex>
 +#include <string_view>
++#include <sys/resource.h>
 +#include <sys/stat.h>
 +#include <unistd.h>
 +
 +namespace FEX::HLE {
++// Moves a FEX-owned descriptor above the numbers guests pick themselves. Shell
++// redirections such as `exec 3>file` and closefrom()/dup2() setups name low
++// descriptors, and a FEX descriptor sitting there would be replaced.
++inline int MoveFDOutOfGuestRange(int FD) {
++  if (FD < 0) {
++    return FD;
++  }
++  struct rlimit Limit {};
++  if (::getrlimit(RLIMIT_NOFILE, &Limit) != 0) {
++    return FD;
++  }
++  const int Base = Limit.rlim_cur >= 2048 ? 1024 : static_cast<int>(Limit.rlim_cur / 2);
++  if (FD >= Base) {
++    return FD;
++  }
++  const int Error = errno;
++  const int High = ::fcntl(FD, F_DUPFD_CLOEXEC, Base);
++  if (High >= 0) {
++    ::close(FD);
++    FD = High;
++  }
++  errno = Error;
++  return FD;
++}
++
 +// Android app policy may reject openat2. Plain openat does not implement
 +// RESOLVE_IN_ROOT: absolute symlinks would escape into Android's filesystem.
 +// Paths are therefore resolved from directory descriptors, resolving absolute
@@ -232,13 +258,14 @@ index 000000000..ecfe3e120
 +      return -1;
 +    }
 +
++    const int OwnedFD = MoveFDOutOfGuestRange(DirFD);
 +    std::unique_lock lk(CacheMutex);
 +    auto It = Cache.find(Dir);
 +    if (It != Cache.end()) {
 +      // Replace a stale entry. Readers use descriptors under the shared lock only.
 +      Track(Context, It->second.FD, false);
 +      ::close(It->second.FD);
-+      It->second = DirEntry {DirFD, FDInfo.st_dev, FDInfo.st_ino};
++      It->second = DirEntry {OwnedFD, FDInfo.st_dev, FDInfo.st_ino};
 +    } else {
 +      if (Cache.size() >= MaxCachedDirs) {
 +        // Keep the descriptor we just walked and validated. Rejecting it here
@@ -250,9 +277,9 @@ index 000000000..ecfe3e120
 +        ::close(Victim->second.FD);
 +        Cache.erase(Victim);
 +      }
-+      Cache.emplace(fextl::string(Dir), DirEntry {DirFD, FDInfo.st_dev, FDInfo.st_ino});
++      Cache.emplace(fextl::string(Dir), DirEntry {OwnedFD, FDInfo.st_dev, FDInfo.st_ino});
 +    }
-+    Track(Context, DirFD, true);
++    Track(Context, OwnedFD, true);
 +    return 0;
 +  }
 +
@@ -406,10 +433,10 @@ index 000000000..ecfe3e120
 +};
 +} // namespace FEX::HLE
 diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
-index 98a70637f..270d9bdcf 100644
+index 6089b47076c787639efec7c0e9fedcab72e30543..2e8310dbc90c8cca8d2108c2c41ad53ea25bfda2 100644
 --- a/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
 +++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp
-@@ -12,6 +12,10 @@ $end_info$
+@@ -12,6 +12,11 @@ $end_info$
  
  #include "FEXCore/Config/Config.h"
  #include "LinuxSyscalls/FileManagement.h"
@@ -417,10 +444,11 @@ index 98a70637f..270d9bdcf 100644
 +#include "LinuxSyscalls/AndroidRootFSOpen.h"
 +#endif
 +#include "LinuxSyscalls/VexaShmPath.h"
++#include "LinuxSyscalls/VexaTmpPath.h"
  #include "LinuxSyscalls/EmulatedFiles/EmulatedFiles.h"
  #include "LinuxSyscalls/Syscalls.h"
  #include "LinuxSyscalls/x64/Syscalls.h"
-@@ -53,40 +57,80 @@ $end_info$
+@@ -53,40 +58,80 @@ $end_info$
  // VEXA_FIXES: Android compatibility helper for close_range().
  // VEXA_FIXES: On Android we must preserve FEX-owned FDs while still honoring guest intent
  // VEXA_FIXES: to close broad FD ranges. This closes non-tracked FDs and skips tracked ones.
@@ -518,7 +546,7 @@ index 98a70637f..270d9bdcf 100644
    return 0;
  }
  
-@@ -94,7 +138,7 @@ namespace FEX::HLE {
+@@ -94,7 +139,7 @@ namespace FEX::HLE {
  // VEXA_FIXES: Android compatibility shim for openat2.
  // VEXA_FIXES: Some Android policies trap openat2 (SIGSYS). For Android we emulate
  // VEXA_FIXES: supported openat2 behavior with openat and preserve key validations.
@@ -527,7 +555,7 @@ index 98a70637f..270d9bdcf 100644
  #if defined(__ANDROID__)
    (void)usize;
  
-@@ -112,12 +156,31 @@ static int OpenAt2Compat(int dirfd, const char* path, const open_how* how, size_
+@@ -112,12 +157,31 @@ static int OpenAt2Compat(int dirfd, const char* path, const open_how* how, size_
    }
  
    const mode_t mode = static_cast<mode_t>(how->mode & 07777);
@@ -559,7 +587,7 @@ index 98a70637f..270d9bdcf 100644
  
  
  bool FileManager::RootFSPathExists(const char* Filepath) const {
-@@ -314,6 +377,19 @@ FileManager::FileManager(FEXCore::Context::Context* ctx)
+@@ -317,6 +381,19 @@ FileManager::FileManager(FEXCore::Context::Context* ctx)
      }
    }
  
@@ -579,7 +607,7 @@ index 98a70637f..270d9bdcf 100644
    fextl::unordered_map<fextl::string, ThunkDBObject> ThunkDB;
    LoadThunkDatabase(ThunkDB, true);
    LoadThunkDatabase(ThunkDB, false);
-@@ -413,9 +489,22 @@ FileManager::FileManager(FEXCore::Context::Context* ctx)
+@@ -416,12 +493,25 @@ FileManager::FileManager(FEXCore::Context::Context* ctx)
      }
    }
  
@@ -596,13 +624,16 @@ index 98a70637f..270d9bdcf 100644
 +
    // Keep an fd open for /proc, to bypass chroot-style sandboxes
    ProcFD = open("/proc", O_RDONLY | O_CLOEXEC);
+ #if defined(__ANDROID__)
+   ProcFD = MoveFDOutOfGuestRange(ProcFD);
+ #endif
    if (ProcFD != -1) {
 +    // Guest close-all sweeps must not take FEX's /proc descriptor with them.
 +    TrackFEXFD(ProcFD);
      // Track the st_dev of /proc, to check for inode equality
      struct stat Buffer;
      auto Result = fstat(ProcFD, &Buffer);
-@@ -430,6 +519,9 @@ FileManager::FileManager(FEXCore::Context::Context* ctx)
+@@ -436,6 +526,9 @@ FileManager::FileManager(FEXCore::Context::Context* ctx)
  }
  
  FileManager::~FileManager() {
@@ -612,7 +643,7 @@ index 98a70637f..270d9bdcf 100644
    close(RootFSFD);
  }
  
-@@ -574,11 +666,16 @@ FileManager::GetEmulatedFDPath(int dirfd, const char* pathname, bool FollowSymli
+@@ -580,11 +673,16 @@ FileManager::GetEmulatedFDPath(int dirfd, const char* pathname, bool FollowSymli
      dirfd = AT_FDCWD;
    }
  
@@ -630,7 +661,7 @@ index 98a70637f..270d9bdcf 100644
      const std::filesystem::path Relative {pathname};
      // Do not collapse '..' across a symlink; leave those paths to the kernel.
      const bool HasParent = std::any_of(Relative.begin(), Relative.end(),
-@@ -598,7 +695,7 @@ FileManager::GetEmulatedFDPath(int dirfd, const char* pathname, bool FollowSymli
+@@ -604,7 +702,7 @@ FileManager::GetEmulatedFDPath(int dirfd, const char* pathname, bool FollowSymli
    // VEXA_FIXES: Some guests probe library names through openat with a non-AT_FDCWD
    // dirfd (eg /proc) and a relative filename (eg "SDL3.so").
    // Resolve "dirfd + relative" and match overlays before the generic early-return.
@@ -639,7 +670,7 @@ index 98a70637f..270d9bdcf 100644
      char DirPath[PATH_MAX + 1] {};
      const auto DirLen = FEX::get_fdpath(dirfd, DirPath);
      if (DirLen > 0) {
-@@ -709,9 +806,8 @@ static const char* SkipDuplicateLeadingSlashes(const char* Pathname) {
+@@ -715,9 +813,8 @@ static const char* SkipDuplicateLeadingSlashes(const char* Pathname) {
    return Pathname;
  }
  
@@ -651,7 +682,7 @@ index 98a70637f..270d9bdcf 100644
  
  ///< Returns true if the pathname is self and symlink flags are set NOFOLLOW.
  bool FileManager::IsSelfNoFollow(const char* Pathname, int flags) const {
-@@ -728,7 +824,7 @@ bool FileManager::IsSelfNoFollow(const char* Pathname, int flags) const {
+@@ -734,7 +831,7 @@ bool FileManager::IsSelfNoFollow(const char* Pathname, int flags) const {
    Pathname = SkipDuplicateLeadingSlashes(Pathname);
  
    char PidSelfPath[50];
@@ -660,7 +691,7 @@ index 98a70637f..270d9bdcf 100644
  
    return strcmp(Pathname, "/proc/self/exe") == 0 || strcmp(Pathname, "/proc/thread-self/exe") == 0 || strcmp(Pathname, PidSelfPath) == 0;
  }
-@@ -741,7 +837,7 @@ std::optional<std::string_view> FileManager::GetSelf(const char* Pathname) const
+@@ -747,7 +844,7 @@ std::optional<std::string_view> FileManager::GetSelf(const char* Pathname) const
    const char* Normalized = SkipDuplicateLeadingSlashes(Pathname);
  
    char PidSelfPath[50];
@@ -669,7 +700,7 @@ index 98a70637f..270d9bdcf 100644
  
    if (strcmp(Normalized, "/proc/self/exe") == 0 || strcmp(Normalized, "/proc/thread-self/exe") == 0 || strcmp(Normalized, PidSelfPath) == 0) {
      return Filename();
-@@ -796,6 +892,8 @@ bool FileManager::ReplaceEmuFd(int fd, int flags, uint32_t mode) {
+@@ -802,6 +899,8 @@ bool FileManager::ReplaceEmuFd(int fd, int flags, uint32_t mode) {
  }
  
  uint64_t FileManager::Open(const char* pathname, int flags, uint32_t mode) {
@@ -678,7 +709,7 @@ index 98a70637f..270d9bdcf 100644
    auto NewPath = GetSelf(pathname);
    const char* SelfPath = NewPath ? NewPath->data() : nullptr;
    int fd = -1;
-@@ -809,7 +907,7 @@ uint64_t FileManager::Open(const char* pathname, int flags, uint32_t mode) {
+@@ -815,7 +914,7 @@ uint64_t FileManager::Open(const char* pathname, int flags, uint32_t mode) {
          .mode = (flags & (O_CREAT | O_TMPFILE)) ? mode & 07777 : 0, // openat2() is stricter about this
          .resolve = (Path.FD == AT_FDCWD) ? 0u : RESOLVE_IN_ROOT,    // AT_FDCWD means it's a thunk and not via RootFS
        };
@@ -687,7 +718,7 @@ index 98a70637f..270d9bdcf 100644
  
        if (fd == -1 && errno == EXDEV) {
          // This means a magic symlink (/proc/foo) was involved. In this case we
-@@ -1040,7 +1138,7 @@ uint64_t FileManager::Readlinkat(int dirfd, const char* pathname, char* buf, siz
+@@ -1065,7 +1164,7 @@ uint64_t FileManager::Readlinkat(int dirfd, const char* pathname, char* buf, siz
    }
  
    char PidSelfPath[50];
@@ -696,7 +727,7 @@ index 98a70637f..270d9bdcf 100644
  
    if (Path == "/proc/self/exe" || Path == "/proc/thread-self/exe" || Path == PidSelfPath) {
      const auto& App = Filename();
-@@ -1071,6 +1169,8 @@ uint64_t FileManager::Readlinkat(int dirfd, const char* pathname, char* buf, siz
+@@ -1096,6 +1195,8 @@ uint64_t FileManager::Readlinkat(int dirfd, const char* pathname, char* buf, siz
  }
  
  uint64_t FileManager::Openat([[maybe_unused]] int dirfs, const char* pathname, int flags, uint32_t mode) {
@@ -705,7 +736,7 @@ index 98a70637f..270d9bdcf 100644
    auto NewPath = GetSelf(pathname);
    const char* SelfPath = NewPath ? NewPath->data() : nullptr;
  
-@@ -1085,7 +1185,7 @@ uint64_t FileManager::Openat([[maybe_unused]] int dirfs, const char* pathname, i
+@@ -1110,7 +1211,7 @@ uint64_t FileManager::Openat([[maybe_unused]] int dirfs, const char* pathname, i
          .mode = (flags & (O_CREAT | O_TMPFILE)) ? mode & 07777 : 0, // openat2() is stricter about this,
          .resolve = (Path.FD == AT_FDCWD) ? 0u : RESOLVE_IN_ROOT,    // AT_FDCWD means it's a thunk and not via RootFS
        };
@@ -714,7 +745,7 @@ index 98a70637f..270d9bdcf 100644
        if (fd == -1 && errno == EXDEV) {
          // This means a magic symlink (/proc/foo) was involved. In this case we
          // just punt and do the access without RESOLVE_IN_ROOT.
-@@ -1107,6 +1207,9 @@ uint64_t FileManager::Openat([[maybe_unused]] int dirfs, const char* pathname, i
+@@ -1137,6 +1238,9 @@ uint64_t FileManager::Openat([[maybe_unused]] int dirfs, const char* pathname, i
  }
  
  uint64_t FileManager::Openat2(int dirfs, const char* pathname, FEX::HLE::open_how* how, size_t usize) {
@@ -724,7 +755,7 @@ index 98a70637f..270d9bdcf 100644
    auto NewPath = GetSelf(pathname);
    const char* SelfPath = NewPath ? NewPath->data() : nullptr;
  
-@@ -1121,23 +1224,23 @@ uint64_t FileManager::Openat2(int dirfs, const char* pathname, FEX::HLE::open_ho
+@@ -1151,23 +1255,28 @@ uint64_t FileManager::Openat2(int dirfs, const char* pathname, FEX::HLE::open_ho
        if (Path.FD != AT_FDCWD) {
          LocalHow.resolve |= RESOLVE_IN_ROOT;
        }
@@ -748,6 +779,11 @@ index 98a70637f..270d9bdcf 100644
      ReplaceEmuFd(fd, how->flags, how->mode);
    } else {
 -    fd = OpenAt2Compat(dirfs, SelfPath, how, usize);
++    // Creation and write-only opens skip the rootfs lookup above, but must land where reads will look.
++    const auto tmpPath = how->resolve == 0 ? VexaPrivateTmpPath(pathname) : std::string {};
++    if (!tmpPath.empty()) {
++      return OpenInRootFS(AT_FDCWD, tmpPath.c_str(), how, usize);
++    }
 +    fd = OpenInRootFS(dirfs, SelfPath, how, usize);
    }
  

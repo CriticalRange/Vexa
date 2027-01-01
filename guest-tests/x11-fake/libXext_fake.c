@@ -22,3 +22,10 @@ void XShapeCombineRegion(Display* dpy, Window window, int dest_kind, int x_off, 
   (void)region;
   (void)op;
 }
+
+Status XShapeQueryVersion(Display* dpy, int* major, int* minor) {
+  (void)dpy;
+  if (major) *major = 0;
+  if (minor) *minor = 0;
+  return 0;
+}

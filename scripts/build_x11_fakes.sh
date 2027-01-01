@@ -25,16 +25,17 @@ TARGETS=(
   "libXrandr_fake.c libXrandr_sdl_stubs.c:libXrandr.so.2"
   "libXinerama_fake.c:libXinerama.so.1"
   "libXcursor_fake.c:libXcursor.so.1"
-  "libXfixes_stub.c libXext_sdl_stubs.c:libXfixes.so.3"
+  "libXfixes_stub.c:libXfixes.so.3"
   "libXi_fake.c libXi_sdl_stubs.c:libXi.so.6"
   "libXrender_fake.c:libXrender.so.1"
-  "libXext_fake.c:libXext.so.6"
+  "libXext_fake.c libXext_sdl_stubs.c:libXext.so.6"
   "libXss_stub.c:libXss.so.1"
   "libXxf86vm_fake.c:libXxf86vm.so.1"
   "libxkbcommon_x11_fake.c:libxkbcommon-x11.so.0"
   "libdbus_fake.c:libdbus-1.so.3"
   "libgbm_stub.c:libgbm.so.1"
   "libudev_stub.c:libudev.so.1"
+  "libpulse_stub.c:libpulse.so.0"
   "libpulse_stub.c:libpulse-simple.so.0"
   "libvexa_glmap.c:libvexa_glmap.so"
   "libvexa_memcpy214.c:libvexa_memcpy214.so"
@@ -69,6 +70,10 @@ for t in "${TARGETS[@]}"; do
   extra=()
   if [ "$so" = "libvexa_memcpy214.so" ]; then
     extra+=(-Wl,--version-script,"$SRC/libvexa_memcpy214.map")
+  fi
+  # Callers bind to xkbcommon's symbol versions and expect the real base library.
+  if [ "$so" = "libxkbcommon-x11.so.0" ]; then
+    extra+=(-Wl,--version-script,"$SRC/libxkbcommon_x11_fake.map" -l:libxkbcommon.so.0)
   fi
   if [ "$so" = "libvexa_evdev.so" ]; then
     extra+=(-ldl -lpthread)

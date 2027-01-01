@@ -1,0 +1,29 @@
+{
+  "proton": {
+    "name": "GE-Proton10-34",
+    "url": "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton10-34/GE-Proton10-34.tar.gz",
+    "sha256": "51c580b66a833c73998fe00f0717eeac57197654040a2f2ed5189e3ee68d773d"
+  },
+  "steamClient": {
+    "version": "1792618285",
+    "baseUrl": "https://client-update.steamstatic.com/",
+    "packages": [
+      {
+        "file": "bins_sdk_ubuntu12.zip.a90d50238a2b218b247ce1a8e9e314cb4eb652b1",
+        "sha256": "ef12d97073d33a7dcb4c67db7e17fbddd54bd22ac79b4e49d38758112308f938"
+      },
+      {
+        "file": "bins_misc_ubuntu12.zip.f8ced8ce928c1195f7176b442c2a8f8a731d3a2a",
+        "sha256": "81cead844fbd7bc88ad089d26503fd6871c298d89e26a38bf90cacf855ff66e4"
+      }
+    ],
+    "include": [
+      "linux32/",
+      "linux64/",
+      "legacycompat/",
+      "GameOverlayRenderer64.dll",
+      "steamclient.dll",
+      "steamclient64.dll"
+    ]
+  }
+}

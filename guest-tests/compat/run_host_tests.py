@@ -11,6 +11,7 @@ TESTS = (
     'evaluator_state', 'evaluator_glue', 'evaluator_draw', 'selection_state',
     'legacy_lighting_state', 'legacy_lighting_guest', 'legacy_lighting_wire_abi',
     'ff_legacy_state', 'selection_draw', 'legacy_array_decode', 'stipple_core', 'present_result',
+    'vma_prot_transition',
 )
 
 
@@ -36,7 +37,7 @@ def main():
         command = f'call "{vcvars}" >nul && ' + subprocess.list2cmdline(args)
         batch = OUT / 'compile.bat'
         batch.write_text('@echo off\n' + command + '\n')
-        result = subprocess.run(['cmd.exe', '/d', '/c', str(batch)], capture_output=True, text=True)
+        result = subprocess.run(['cmd.exe', '/d', '/c', str(batch)], capture_output=True, text=True, errors='replace')
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
         if not compile_only:

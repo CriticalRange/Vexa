@@ -2,6 +2,10 @@
 // Created by critical on 12.03.2026.
 //
 
+#include <algorithm>
+#include <cstring>
+#include <sys/mman.h>
+#include <fcntl.h>
 #include <jni.h>
 #include <vector>
 #include <string>
@@ -53,6 +57,30 @@ namespace Vexa::Runtime::Init {
                                                                                         X_OK) == 0;
         }
     } // namespace
+
+    // sdl12-compat draws SDL 1.2 games into its own buffer and copies that to the screen in
+    // SDL_GL_SwapBuffers. A game that calls glXSwapBuffers itself (DDNet) never gets there
+    // and stays black, so its scaling has to be off. sdl12-compat keeps a list of such games.
+    static bool SwapsBehindSdl12(const std::string &path) {
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return false;
+        struct stat info{};
+        bool found = false;
+        constexpr off_t limit = 64 << 20; // SDL 1.2 games are small; do not scan huge binaries.
+        if (::fstat(fd, &info) == 0 && info.st_size > 0 && info.st_size <= limit) {
+            const auto size = static_cast<size_t>(info.st_size);
+            void *data = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+            if (data != MAP_FAILED) {
+                const auto contains = [&](std::string_view text) {
+                    return ::memmem(data, size, text.data(), text.size()) != nullptr;
+                };
+                found = contains("libSDL-1.2.so") && contains("glXSwapBuffers");
+                ::munmap(data, size);
+            }
+        }
+        ::close(fd);
+        return found;
+    }
 
     Vexa::Common::Result
     ExecuteRuntime(JNIEnv *env, const Vexa::Common::Paths &paths, Resources &state,
@@ -158,7 +186,13 @@ namespace Vexa::Runtime::Init {
 
             // Environment Variables
             fextl::vector<fextl::string> envVars;
-            envVars.reserve(launchEnv.size());
+            envVars.reserve(launchEnv.size() + 1);
+            const bool scalingSet = std::any_of(launchEnv.begin(), launchEnv.end(), [](const std::string &entry) {
+                return entry.rfind("SDL12COMPAT_OPENGL_SCALING=", 0) == 0;
+            });
+            if (!scalingSet && SwapsBehindSdl12(paths.executable)) {
+                envVars.emplace_back("SDL12COMPAT_OPENGL_SCALING=0");
+            }
             for (const auto &entry: launchEnv) {
                 if (!entry.empty() && entry.find("=") != std::string::npos) {
                     envVars.emplace_back(entry.c_str());

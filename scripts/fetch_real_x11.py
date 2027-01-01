@@ -26,7 +26,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apk", type=Path, help="existing copy of the exact pinned official APK")
     args = parser.parse_args()
-    lock = json.loads((root / "tools/real_x11.lock.json").read_text(encoding="utf-8"))
+    lock = json.loads((root / "scripts/real_x11.lock.json").read_text(encoding="utf-8"))
     work = root / ".tools/real-x11"
     work.mkdir(parents=True, exist_ok=True)
     archive = args.apk or work / "termux-x11-universal-debug.apk"

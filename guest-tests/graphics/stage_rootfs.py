@@ -1,19 +1,22 @@
 """Download an Ubuntu noble x86_64 sysroot and install the fake guest libX11."""
 
 import gzip
+import hashlib
 import os
 import shutil
 import subprocess
 import tarfile
+import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 ROOTFS = os.path.join(ROOT, "rootfs")
 DEBS = os.path.join(ROOT, "debs-rootfs")
 MARKER = os.path.join(ROOTFS, ".vexa-rootfs-ready")
 INDEXES = [
-    "http://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz",
-    "http://archive.ubuntu.com/ubuntu/dists/noble/universe/binary-amd64/Packages.gz",
+    "https://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz",
+    "https://archive.ubuntu.com/ubuntu/dists/noble/universe/binary-amd64/Packages.gz",
 ]
 SEEDS = [
     "libc6",
@@ -42,8 +45,15 @@ SEEDS = [
     "libogg0",
     "libvorbis0a",
     "libvorbisfile3",
+    # System libraries that games expect instead of bundling them.
+    "libglu1-mesa",
+    "libfreetype6",
+    "libfontconfig1",
+    "libsdl2-2.0-0",
+    "libsdl1.2debian",
 ]
-MIRROR = "http://archive.ubuntu.com/ubuntu/"
+MIRROR = "https://archive.ubuntu.com/ubuntu/"
+MIRRORS = (MIRROR, "https://mirrors.kernel.org/ubuntu/")
 SDK = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME") or os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk")
 CLANG = os.environ.get("VEXA_GUEST_CC") or os.path.join(SDK, "ndk", "29.0.14206865", "toolchains", "llvm", "prebuilt", "windows-x86_64", "bin", "clang.exe")
 TAR = r"C:\Windows\System32\tar.exe" if os.name == "nt" else "tar"
@@ -71,7 +81,27 @@ def fetch(url, dest):
         return
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     print(f"get {os.path.basename(dest)}", flush=True)
-    urllib.request.urlretrieve(url, dest)
+    # The archive front ends refuse single requests now and then, so retry and
+    # alternate mirrors. Callers verify the SHA256 from the package index.
+    path = url.split("/ubuntu/", 1)[1]
+    partial = dest + ".part"
+    for attempt in range(6):
+        source = MIRRORS[attempt % len(MIRRORS)] + path
+        try:
+            request = urllib.request.Request(source, headers={"User-Agent": "vexa-build"})
+            with urllib.request.urlopen(request, timeout=60) as response, open(partial, "wb") as output:
+                shutil.copyfileobj(response, output)
+            os.replace(partial, dest)
+            return
+        except OSError as error:
+            print(f"retry {source}: {error}", flush=True)
+            time.sleep(1 + attempt)
+    raise SystemExit(f"download failed: {url}")
+
+
+def fetch_all(jobs):
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(lambda job: fetch(*job), jobs))
 
 
 def parse_packages(text):
@@ -279,7 +309,9 @@ def compile_fake_x11_extras(root):
         dest = os.path.join(dest_dir, soname)
         sources = [os.path.join(FAKE_X11_DIR, source_name)]
         extra = os.path.join(FAKE_X11_DIR, stem + "_sdl_stubs.c")
-        if os.path.exists(extra):
+        # Same source lists as scripts/build_x11_fakes.sh: these two fakes
+        # already define what their stub files define.
+        if os.path.exists(extra) and stem not in ("libXinerama", "libXext"):
             sources.append(extra)
         cmd = [
             CLANG,
@@ -427,6 +459,10 @@ def compile_fake_xkbcommon_x11(root):
 
 
 def copy_glmark(root):
+    # Benchmark data only; building the thunks does not need it.
+    if not os.path.isdir(GLMARK):
+        print("skip glmark2 data", flush=True)
+        return
     dest = os.path.join(root, "usr", "share", "glmark2")
     if os.path.isdir(dest):
         shutil.rmtree(dest)
@@ -434,10 +470,17 @@ def copy_glmark(root):
     print("glmark2 data", flush=True)
 
 
+def marker_text():
+    """Identifies the package list, so that changing it rebuilds an existing tree."""
+    return "vexa-graphics-1 " + hashlib.sha256("\n".join(SEEDS).encode()).hexdigest()[:16] + "\n"
+
+
 def main():
     if os.path.exists(MARKER):
-        print("ROOTFS_READY", flush=True)
-        return
+        with open(MARKER, encoding="utf-8") as handle:
+            if handle.read() == marker_text():
+                print("ROOTFS_READY", flush=True)
+                return
     os.makedirs(DEBS, exist_ok=True)
     packages = {}
     for url in INDEXES:
@@ -470,10 +513,17 @@ def main():
         shutil.rmtree(ROOTFS)
     os.makedirs(ROOTFS)
     links = []
+    fetch_all([(MIRROR + packages[name]["Filename"], os.path.join(DEBS, os.path.basename(packages[name]["Filename"])))
+               for name in wanted])
     for name in wanted:
         filename = packages[name]["Filename"]
         deb = os.path.join(DEBS, os.path.basename(filename))
         fetch(MIRROR + filename, deb)
+        with open(deb, "rb") as archive:
+            digest = hashlib.sha256(archive.read()).hexdigest()
+        if digest != packages[name]["SHA256"]:
+            os.remove(deb)
+            raise SystemExit(f"package hash mismatch: {deb}")
         staging = os.path.join(DEBS, "_stage")
         if os.path.isdir(staging):
             shutil.rmtree(staging)
@@ -500,7 +550,7 @@ def main():
     compile_fake_xcb(ROOTFS)
     compile_fake_xkbcommon_x11(ROOTFS)
     with open(MARKER, "w", encoding="utf-8") as handle:
-        handle.write("vexa-graphics-1\n")
+        handle.write(marker_text())
     print("ROOTFS_READY", flush=True)
 
 

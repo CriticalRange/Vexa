@@ -2,6 +2,6 @@
   "project": "FEX (VEXA fork)",
   "source_repository": "https://github.com/CriticalRange/FEX.git",
   "branch": "main",
-  "commit": "0a862086cd2025e438202d720821cb6c40bb15a1",
+  "commit": "5cb26cb29f32040241f67c72a43108e92f93fe98",
   "note": "Pinned VEXA FEX checkpoint with Android runtime, legacy GL and 32-bit Vulkan compatibility fixes. Release verification requires this exact commit and a clean FEX tree."
 }

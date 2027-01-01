@@ -32,3 +32,7 @@ void *gbm_surface_destroy(void) { return 0; }
 void *gbm_surface_lock_front_buffer(void) { return 0; }
 
 void *gbm_surface_release_buffer(void) { return 0; }
+
+void *gbm_bo_get_device(void) { return 0; }
+
+void *gbm_bo_get_format(void) { return 0; }

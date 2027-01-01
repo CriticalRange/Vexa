@@ -6,3 +6,17 @@ void* XRenderFindVisualFormat(Display* dpy, Visual* visual) {
   (void)visual;
   return NULL;
 }
+
+Bool XRenderQueryExtension(Display* dpy, int* event_base, int* error_base) {
+  (void)dpy;
+  (void)event_base;
+  (void)error_base;
+  return False;
+}
+
+Status XRenderQueryVersion(Display* dpy, int* major, int* minor) {
+  (void)dpy;
+  if (major) *major = 0;
+  if (minor) *minor = 0;
+  return 0;
+}
