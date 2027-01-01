@@ -1,8 +1,8 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
-#include "../../../FEX/ThunkLibs/libGL/vexa_evaluator_state.h"
-#include "../../../FEX/ThunkLibs/libGL/vexa_evaluator_emit.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/vexa_evaluator_state.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/vexa_evaluator_emit.h"
 
 static bool near(double a, double b) { return std::abs(a-b)<1e-9; }
 struct Sink {

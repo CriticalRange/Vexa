@@ -53,12 +53,12 @@ val fexRoot = providers.provider {
     val prop = (findProperty("FEX_ROOT") as? String)?.takeIf { it.isNotBlank() }
     val env = System.getenv("FEX_ROOT")?.takeIf { it.isNotBlank() }
     val linux = "/home/critical/FEX"
-    val sibling = rootProject.file("../FEX").absolutePath
+    val inside = rootProject.file("third_party/FEX").absolutePath
     when {
         prop != null -> prop
         env != null -> env
         file(linux).exists() -> linux
-        else -> sibling
+        else -> inside
     }
 }
 val fexBuildDir = providers.provider {
@@ -423,7 +423,7 @@ tasks.registering(org.gradle.api.tasks.Exec::class) {
     dependsOn(prepareI386Sysroot)
     dependsOn(prepareAmd64Sysroot)
     workingDir = rootProject.rootDir
-    val pkgConfig = File(fexRoot.get(), ".hosttools/pkg-config.cmd")
+    val pkgConfig = File(fexRoot.get(), ".hosttools/pkg-config.bat")
     val hostPath = hostToolPath()
     environment("Path", hostPath)
     environment("PATH", hostPath)
@@ -752,7 +752,7 @@ val prepareBcnLayer by tasks.registering(Exec::class) {
     commandLine(pythonExe, "scripts/build_bcn_layer.py")
     inputs.files(rootProject.file("scripts/build_bcn_layer.py"), rootProject.file("scripts/bcn_layer.lock.json"))
     inputs.file(rootProject.file("scripts/patches/bcn-vexa.patch"))
-    inputs.files(rootProject.fileTree("../bcn_layer") {
+    inputs.files(rootProject.fileTree("third_party/bcn_layer") {
         include("src/**", "scripts/**", "CMakeLists.txt", "libbcn_layer*.json.in", "LICENSE")
     })
     outputs.file("src/main/jniLibs/arm64-v8a/libVkLayer_VEXA_bcn.so")

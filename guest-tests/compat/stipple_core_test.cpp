@@ -1,5 +1,5 @@
 #include <cassert>
-#include "../../../FEX/ThunkLibs/libGL/stipple_core.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/stipple_core.h"
 int main(){
   float mvp[]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
   std::vector<float> line(30);line[0]=-1;line[3]=1;line[15]=1;line[18]=1;

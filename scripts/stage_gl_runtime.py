@@ -25,7 +25,7 @@ def sha(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--build', type=Path, default=ROOT.parent / 'FEX/build-android-arm64-ninja')
+    parser.add_argument('--build', type=Path, default=ROOT / 'third_party/FEX/build-android-arm64-ninja')
     parser.add_argument('--nm', required=True)
     parser.add_argument('--require-complete', action='store_true')
     args = parser.parse_args()

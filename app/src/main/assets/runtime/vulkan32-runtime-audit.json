@@ -4,11 +4,11 @@
   "files": [
     {
       "file": "guest_32/libvulkan-guest.so",
-      "sha256": "a4d0c31afc87198e186f770eb44c28b825c8e155dc730326185c1d6a0cd1d8ca"
+      "sha256": "37e290897d2504cc73a5468e906aca4797866543b9ef580287a9f3ebd5316bca"
     },
     {
       "file": "host_32/libvulkan-host.so",
-      "sha256": "f46b9ead85e41cd62c6e2822f5aaa974a384f1250e8a36146495f12474a75c0c"
+      "sha256": "5f89380784f0a0f36b94e990635487eb7e7816416c3c0516bc781ce9293d437f"
     }
   ]
 }

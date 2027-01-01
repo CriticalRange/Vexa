@@ -20,7 +20,7 @@ struct VexaVkWallTime {
     return uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
   }
 };
-#include "../../../FEX/ThunkLibs/libvulkan/vulkan_prerotate.inc"
+#include "../../third_party/FEX/ThunkLibs/libvulkan/vulkan_prerotate.inc"
 
 static VkResult waitResult, resetResult, submitResult;
 static unsigned waits, resets, submits;

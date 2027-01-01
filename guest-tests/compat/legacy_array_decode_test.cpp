@@ -1,5 +1,5 @@
 #include <cassert>
-#include "../../../FEX/ThunkLibs/libGL/legacy_array_decode.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/legacy_array_decode.h"
 int main(){
   float out[4];uint8_t color[]={0,128,255,255};
   assert(vexa_array::decode(color,0x1401,4,true,true,out));assert(out[0]==1&&out[2]==0&&out[3]==1);

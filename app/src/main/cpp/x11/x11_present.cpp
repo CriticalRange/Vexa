@@ -3,6 +3,7 @@
 // lorie/src/main/cpp/lorie/InitOutput.c:loriePixmapFromFds. This is a pinned
 // Termux-specific transport, not a standard DRM modifier or general Linux WSI.
 #include "x11_present.h"
+#include "../runtime/frame_counter.h"
 
 #include <android/hardware_buffer.h>
 #include <algorithm>
@@ -688,5 +689,6 @@ extern "C" __attribute__((visibility("default"))) int Vexa_X11GlPresent(void *ha
     const auto &slot = p.slots[p.active];
     if (!slot.pixmap || slot.window != window) return 0;
     if (!p.connection.QueuePresent(window, slot.pixmap, ++p.serial, error)) return GlError("present", error);
+    Vexa_FrameShown();
     return 1;
 }

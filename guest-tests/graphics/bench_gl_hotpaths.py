@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 
 root=Path(__file__).resolve().parents[2]
-repo=root.parent/'FEX'
+repo=root/'third_party/FEX'
 fex=repo/'ThunkLibs/libGL'
 out=root/'logs/gl-hotpath-20261026'
 before=out/'baseline-source';before.mkdir(parents=True,exist_ok=True)

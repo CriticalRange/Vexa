@@ -1,7 +1,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
-#include "../../../FEX/ThunkLibs/libGL/raster_position_core.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/raster_position_core.h"
 using GLdouble = double;
 using GLfloat = float;
 using GLint = int;
@@ -17,7 +17,7 @@ static bool VexaRasterRecord(const vexa_raster::Vec4& value) {
   if (!recording) return false;
   recorded = value; return true;
 }
-#include "../../../FEX/ThunkLibs/libGL/raster_position_guest.inc"
+#include "../../third_party/FEX/ThunkLibs/libGL/raster_position_guest.inc"
 
 int main() {
   input.modelview = {1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};

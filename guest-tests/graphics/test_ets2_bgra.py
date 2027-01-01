@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 
 root = Path(__file__).resolve().parents[2]
-fex = root.parent / 'FEX/ThunkLibs/libGL'
+fex = root / 'third_party/FEX/ThunkLibs/libGL'
 out = root / 'logs/ets2-fix'
 host = (fex / 'libGL_Host.cpp').read_text()
 support = host[host.index('struct VexaBCSource {'):host.index('void VexaBCLogOnce(')]

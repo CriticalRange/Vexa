@@ -2,8 +2,8 @@
 #include <GLES2/gl2.h>
 #include <cstdio>
 #include <cstdlib>
-#include "../../../FEX/ThunkLibs/libGL/legacy_lighting_shader.h"
-#include "../../../FEX/ThunkLibs/libGL/legacy_lighting_uniforms.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/legacy_lighting_shader.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/legacy_lighting_uniforms.h"
 
 static void check(bool ok, const char *why) { if (!ok) { fprintf(stderr,"FAIL %s EGL=0x%x GL=0x%x\n",why,eglGetError(),glGetError()); std::exit(1); } }
 static GLuint shader(GLenum type,const char *source) {

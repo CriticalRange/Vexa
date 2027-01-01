@@ -1,6 +1,6 @@
 #include <cassert>
 #include <cstdio>
-#include "../../../FEX/ThunkLibs/libGL/android_fixed_function.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/android_fixed_function.h"
 
 static unsigned draws;
 static unsigned last_mode;

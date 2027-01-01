@@ -4,7 +4,7 @@
 #include <cstring>
 #include <functional>
 #include <type_traits>
-#include "../../../FEX/ThunkLibs/libGL/pixel_transfer_state.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/pixel_transfer_state.h"
 using GLenum = unsigned;
 using GLfloat = float;
 using GLint = int;
@@ -22,7 +22,7 @@ static void fexfn_pack_VEXA_CompatError(unsigned value) { error=value; }
 static bool VexaPixelInsideBegin() { return inside; }
 static bool VexaPixelRecord(std::function<void()> callback) { if (!compiling) return false; recorded=std::move(callback); return true; }
 static bool VexaPixelMapRead(const void* source, void* dest, size_t bytes) { if (!source) return false; std::memcpy(dest,source,bytes); return true; }
-#include "../../../FEX/ThunkLibs/libGL/pixel_transfer_guest.inc"
+#include "../../third_party/FEX/ThunkLibs/libGL/pixel_transfer_guest.inc"
 int main() {
   glPixelTransferf(0x0D14, 2.5f);
   assert(state.scale[0] == 2.5f);

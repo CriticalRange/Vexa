@@ -1,5 +1,5 @@
 // Native Android regression test of the actual i386 host bridge helpers.
-// Compile with NDK clang++, -std=c++20 -static-libstdc++, and -I../FEX/ThunkLibs/libGL.
+// Compile with NDK clang++, -std=c++20 -static-libstdc++, and -Ithird_party/FEX/ThunkLibs/libGL.
 #include <GLES3/gl3.h>
 #include <sys/mman.h>
 #include <cassert>

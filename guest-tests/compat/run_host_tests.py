@@ -28,7 +28,7 @@ def main():
     for name in TESTS:
         exe = OUT / (name + '.exe')
         args = ['cl', '/nologo', '/EHsc', '/std:c++20', '/W3', '/D_CRT_SECURE_NO_WARNINGS',
-                '/I' + str(ROOT.parents[2] / 'FEX/External/Vulkan-Headers/include'),
+                '/I' + str(ROOT.parents[1] / 'third_party/FEX/External/Vulkan-Headers/include'),
                 '/FI' + str(shim), '/Fe:' + str(exe), '/Fo:' + str(OUT / (name + '.obj')),
                 str(ROOT / (name + '_test.cpp'))]
         compile_only = name.endswith('_abi')

@@ -2,7 +2,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include "../../../FEX/ThunkLibs/libGL/pixel_unpack_core.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/pixel_unpack_core.h"
 
 using namespace vexa_pixel;
 static bool near(float a, float b) { return std::abs(a - b) < 1e-6f; }

@@ -1,6 +1,6 @@
 #include <cassert>
 #include <initializer_list>
-#include "../../../FEX/External/Vulkan-Headers/include/vulkan/vulkan_core.h"
+#include "../../third_party/FEX/External/Vulkan-Headers/include/vulkan/vulkan_core.h"
 #include "../../app/src/main/cpp/x11/present_result.h"
 int main() {
     using Vexa::X11::MergePresentResult;

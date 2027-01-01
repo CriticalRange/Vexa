@@ -55,7 +55,7 @@ def check(path, arch):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--source', type=Path, default=ROOT.parent / 'dxvk')
+    parser.add_argument('--source', type=Path, default=ROOT / 'third_party/dxvk')
     parser.add_argument('--builds', type=Path, default=ROOT / 'build', help='the --out of build_dxvk_all.py')
     parser.add_argument('--prefix', default='dxvk-', help='the --prefix of build_dxvk_all.py')
     args = parser.parse_args()
@@ -83,7 +83,7 @@ def main():
         target.mkdir(parents=True, exist_ok=True)
         for name in DLLS:
             shutil.copyfile(build / 'bin' / name, target / name)
-        report = {'architecture': arch, 'source': '../dxvk', 'commit': commit, 'sourceFilesSha256': hashes,
+        report = {'architecture': arch, 'source': 'third_party/dxvk', 'commit': commit, 'sourceFilesSha256': hashes,
                   'build': json.loads((build / 'build-info.json').read_text(encoding='utf-8')),
                   'files': {name: sha(target / name) for name in DLLS}}
         (target / 'provenance.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8', newline='\n')

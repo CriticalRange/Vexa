@@ -1,7 +1,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
-#include "../../../FEX/ThunkLibs/libGL/legacy_lighting_state.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/legacy_lighting_state.h"
 
 using namespace vexa_legacy_lighting;
 static bool close(float a, float b) { return std::fabs(a-b) < 0.0001f; }

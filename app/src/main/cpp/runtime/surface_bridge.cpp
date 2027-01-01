@@ -3,6 +3,7 @@
 //
 
 #include "surface_bridge.h"
+#include "frame_counter.h"
 
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
@@ -96,6 +97,7 @@ void Vexa_SetGuestRootfs(const char *rootfs) {
     }
     std::lock_guard<std::mutex> lock(g_mutex);
     g_guest_rootfs = rootfs;
+    Vexa::FrameCounterIn(g_guest_rootfs + "/tmp/vexa-frames");
 }
 
 extern "C" __attribute__((visibility("default")))
@@ -197,6 +199,7 @@ void Vexa_GetDisplayPrefs(int *aspect, int *rate_hz) {
 // present and re-read at most every 250 ms so it works while the game runs.
 extern "C" __attribute__((visibility("default")))
 int Vexa_GetVsyncOff() {
+    Vexa_FrameShown(); // The OpenGL swaps of Linux games ask exactly once per frame.
     static std::mutex mu;
     static std::chrono::steady_clock::time_point last{};
     static int cached = 0;

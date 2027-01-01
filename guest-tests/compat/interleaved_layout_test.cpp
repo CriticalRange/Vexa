@@ -1,6 +1,6 @@
 #include <cassert>
 #include <cstdio>
-#include "../../../FEX/ThunkLibs/libGL/legacy_interleaved_layout.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/legacy_interleaved_layout.h"
 
 int main() {
   using namespace VexaInterleaved;

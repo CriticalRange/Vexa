@@ -14,7 +14,7 @@ from stage_i386_runtime import write_vulkan_audit
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--build', type=Path, default=ROOT.parent / 'FEX/build-android-arm64-ninja')
+    parser.add_argument('--build', type=Path, default=ROOT / 'third_party/FEX/build-android-arm64-ninja')
     args = parser.parse_args()
     runtime = ROOT / 'app/src/main/assets/runtime'
     plan = [('Guest_32/libvulkan-guest.so', 'guest_32/libvulkan-guest.so', 1, 3),

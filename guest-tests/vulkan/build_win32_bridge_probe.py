@@ -15,7 +15,7 @@ OBJ = OUTPUT.with_suffix('.obj')
 OUTPUT.parent.mkdir(exist_ok=True)
 subprocess.run([str(BIN / 'clang.exe'), '--target=i686-pc-windows-msvc', '-ffreestanding',
                 '-fno-stack-protector', '-fno-builtin', '-O1', '-Wall', '-Wextra', '-Werror',
-                '-I' + str(ROOT.parent / 'FEX/External/Vulkan-Headers/include'), '-c',
+                '-I' + str(ROOT / 'third_party/FEX/External/Vulkan-Headers/include'), '-c',
                 str(ROOT / 'guest-tests/vulkan/win32_bridge_probe.c'), '-o', str(OBJ)], check=True)
 subprocess.run([str(BIN / 'ld.lld.exe'), '-flavor', 'link', '/entry:probe_entry', '/subsystem:console',
                 '/nodefaultlib', '/out:' + str(OUTPUT), str(OBJ), str(libraries[-1])], check=True)

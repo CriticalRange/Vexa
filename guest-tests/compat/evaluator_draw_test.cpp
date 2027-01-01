@@ -1,7 +1,7 @@
 #include <cassert>
 #include <cstdio>
 #include <vector>
-#include "../../../FEX/ThunkLibs/libGL/android_fixed_function.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/android_fixed_function.h"
 using GLenum=unsigned; using GLint=int; using GLfloat=float; using GLdouble=double;
 constexpr GLenum GL_INVALID_OPERATION=0x0502, GL_INVALID_ENUM=0x0500;
 static unsigned error;
@@ -15,7 +15,7 @@ extern "C" void fexfn_pack_VEXA_FFDrawImmediate(const float* vertices,int count,
 extern "C" void fexfn_pack_VEXA_FFDelete(unsigned) {}
 extern "C" void fexfn_pack_VEXA_SetClipMatrices(const float*,const float*,unsigned) {}
 #define VEXA_GL_GUEST_EXPORT
-#include "../../../FEX/ThunkLibs/libGL/evaluator_draw_guest.inc"
+#include "../../third_party/FEX/ThunkLibs/libGL/evaluator_draw_guest.inc"
 
 int main() {
   auto& state=vexa_ff::S();

@@ -15,7 +15,7 @@ from runtime_copy import copy_payload
 ROOT = Path(__file__).resolve().parent
 VEXA = ROOT.parent.parent
 RUNTIME = VEXA / 'app/src/main/assets/runtime'
-BUILD = Path(os.environ.get('FEX_BUILD_DIR', str(VEXA.parent / 'FEX/build-android-arm64-ninja')))
+BUILD = Path(os.environ.get('FEX_BUILD_DIR', str(VEXA / 'third_party/FEX/build-android-arm64-ninja')))
 
 
 def elf(path):

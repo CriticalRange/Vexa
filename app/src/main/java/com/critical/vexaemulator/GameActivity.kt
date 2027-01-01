@@ -167,6 +167,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var surfaceWidth = 0
     private var surfaceHeight = 0
     private var guestRootfs: String? = null
+    private val gameStats by lazy {
+        com.critical.vexaemulator.runtime.GameStats(applicationContext) {
+            if (wineRuntime) com.critical.vexaemulator.x11.ProtonVexa.framesFile(applicationContext)
+            else (protonRequest?.rootfsPath ?: guestRootfs)?.let { java.io.File(it, "tmp/vexa-frames") }
+        }
+    }
     private var pointerDown = false
     private var lastPointerX = -1
     private var lastPointerY = -1
@@ -903,6 +909,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     program = program,
                     proton = windowsGuest,
                     vsyncSwitch = !windowsGuest || wineRuntime,
+                    stats = gameStats,
                     runtimePid = lastRuntimePid,
                     workerConnectionState = workerConnectionState,
                     sessionStartMs = sessionStartMs,
@@ -1693,6 +1700,7 @@ private fun GameScreen(
     program: GuestProgram?,
     proton: Boolean,
     vsyncSwitch: Boolean,
+    stats: com.critical.vexaemulator.runtime.GameStats,
     runtimePid: Int?,
     workerConnectionState: Int,
     sessionStartMs: Long,
@@ -1754,6 +1762,10 @@ private fun GameScreen(
         }
         if (!showLoading) {
             GuestPadOverlay(pad)
+            if (VexaPrefs.gameStats) {
+                // Bottom center: no touch button is there.
+                com.critical.vexaemulator.ui.GameStatsLine(stats, Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp))
+            }
         }
 
         if (!showLoading && !showDebugMenu) {
@@ -1805,6 +1817,8 @@ private fun GameScreen(
                             vsyncOff = off
                             onVsyncOff(off)
                         },
+                        statsOn = VexaPrefs.gameStats,
+                        onStats = VexaPrefs::updateGameStats,
                         onOpenKeyboard = {
                             settle(false)
                             keyboardOpen = true
@@ -1895,6 +1909,8 @@ private fun QuickPanelWithLogs(
     onToggleStretch: () -> Unit,
     vsyncOff: Boolean,
     onVsyncOff: ((Boolean) -> Unit)?,
+    statsOn: Boolean,
+    onStats: (Boolean) -> Unit,
     onOpenKeyboard: () -> Unit,
 ) {
     val entries by LogStore.entries.collectAsState()
@@ -1913,6 +1929,8 @@ private fun QuickPanelWithLogs(
         onToggleStretch = onToggleStretch,
         vsyncOff = vsyncOff,
         onVsyncOff = onVsyncOff,
+        statsOn = statsOn,
+        onStats = onStats,
         onOpenKeyboard = onOpenKeyboard,
     )
 }

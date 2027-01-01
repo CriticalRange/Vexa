@@ -56,6 +56,7 @@ add_library(${CMAKE_PROJECT_NAME} SHARED
     runtime/compat_launch.cpp
     runtime/loader_main.cpp
     runtime/surface_bridge.cpp
+    runtime/frame_counter.cpp
     x11/x11_present.cpp
     x11/vulkan_wsi.cpp
     x11/direct_present.cpp
@@ -238,7 +239,8 @@ add_library(vexaalsa SHARED protonvexa/alsa.cpp)
 target_link_libraries(vexaalsa aaudio)
 add_library(vexasdl SHARED protonvexa/sdl_gamepad.cpp)
 # The Vulkan library presents through the same X11 code as the x86 runtime.
-add_library(vexavulkan SHARED protonvexa/vulkan_loader.cpp x11/vulkan_wsi.cpp x11/x11_present.cpp x11/direct_present.cpp x11/quarter_turn.cpp)
+add_library(vexavulkan SHARED
+    runtime/frame_counter.cpp protonvexa/vulkan_loader.cpp x11/vulkan_wsi.cpp x11/x11_present.cpp x11/direct_present.cpp x11/quarter_turn.cpp)
 target_compile_definitions(vexavulkan PRIVATE VEXA_PACED_BY_LOADER)
 foreach(VEXA_TURNING_TARGET vexa vexavulkan)
     add_dependencies(${VEXA_TURNING_TARGET} vexashaders)

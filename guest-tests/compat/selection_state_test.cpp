@@ -1,7 +1,7 @@
 #include <cassert>
 #include <cstdio>
-#include "../../../FEX/ThunkLibs/libGL/vexa_selection_state.h"
-#include "../../../FEX/ThunkLibs/libGL/vexa_selection_clip.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/vexa_selection_state.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/vexa_selection_clip.h"
 
 int main() {
   using namespace vexa_select;

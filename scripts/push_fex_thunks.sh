@@ -10,7 +10,7 @@ set -euo pipefail
 #
 # Environment overrides:
 #   PKG                Android package name
-#   FEX_ROOT           FEX repo root (default: ../FEX next to this repo)
+#   FEX_ROOT           FEX repo root (default: third_party/FEX)
 #   BUILD_DIR          Android FEX build dir
 #   HOST_DIR           Host thunk build output dir
 #   GUEST_DIR          Guest thunk build output dir
@@ -19,7 +19,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 VEXA_ROOT="${VEXA_ROOT:-$(cd -- "${SCRIPT_DIR}/.." && pwd)}"
 PKG="${PKG:-com.critical.vexaemulator}"
-FEX_ROOT="${FEX_ROOT:-$(cd -- "${VEXA_ROOT}/../FEX" && pwd)}"
+FEX_ROOT="${FEX_ROOT:-$(cd -- "${VEXA_ROOT}/third_party/FEX" && pwd)}"
 BUILD_DIR="${BUILD_DIR:-${FEX_ROOT}/build-android-arm64-ninja}"
 HOST_DIR="${HOST_DIR:-${BUILD_DIR}/HostLibs_64}"
 GUEST_DIR="${GUEST_DIR:-${BUILD_DIR}/Guest}"

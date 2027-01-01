@@ -129,7 +129,7 @@ change. The small VEXA session helper is installed independently by `ensureRunti
 Apply the checked-in external FEX changes, then rebuild both libraries:
 
 ```sh
-python tools/apply_fex_compat.py --fex-root ../FEX
+python tools/apply_fex_compat.py --fex-root third_party/FEX
 ```
 
 This adds PE-routing and standalone-exit hooks, preserves routing controls
@@ -143,7 +143,7 @@ pins the minimum commit. The check fails when the FEX checkout does not contain
 that commit; Gradle runs it before configuring FEX:
 
 ```sh
-python tools/apply_fex_compat.py --fex-root ../FEX --check
+python tools/apply_fex_compat.py --fex-root third_party/FEX --check
 ```
 
 Every build writes `assets/build-manifest.json` (VEXA/FEX commits and dirty
@@ -502,6 +502,13 @@ fell from 49% to 12% of a core.
 
 ### Performance overlay
 
-The "Performance overlay" switch sets `DXVK_HUD=fps,cpuload,gpuload,compiler,left=20`. `cpuload` and `left`
+The line at the bottom of the screen shows frames per second, the slowest frame of the last second, the
+load of all VEXA processes over all cores and the battery temperature. It is on by default and has a switch
+in the side menu that works during the game. Every route that shows a frame calls `Vexa_FrameShown`
+(`runtime/frame_counter.cpp`), which counts it in the shared file `tmp/vexa-frames`; `GameStats.kt` reads it once
+a second. Linux games that present through Vulkan themselves are not counted. Android gives applications no
+GPU load on this phone, so that is only in the DXVK overlay below.
+
+The "DXVK details" switch sets `DXVK_HUD=fps,cpuload,gpuload,compiler,left=20`. `cpuload` and `left`
 exist only in our DXVK: the load of the whole process over all cores and of the thread that created the
 swap chain, and an offset in percent of the width that keeps the text between the touch buttons.

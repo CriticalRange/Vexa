@@ -2,7 +2,7 @@
 
 VEXA is an Android application for running Linux x86-64 programs through FEX and Android compatibility layers. It includes program and game management, runtime preparation, graphics integration and diagnostics. Compatibility depends on the guest, device, driver and packaged runtime; inclusion in the application does not guarantee that a program works.
 
-The Android app is in `app/`, native runtime code in `app/src/main/cpp/`, guest compatibility libraries and probes in `guest-tests/`, and build and validation tools in `scripts/`. FEX is a separate source tree; the Gradle `FEX_ROOT` property or environment variable selects it. Refer to the build configuration for toolchain and staging requirements.
+The Android app is in `app/`, native runtime code in `app/src/main/cpp/`, guest compatibility libraries and probes in `guest-tests/`, and build and validation tools in `scripts/`. Other projects' sources are in `third_party/`, which is not part of this repository: the build downloads what is missing there, our FEX fork (`third_party/FEX`) and the texture layer (`third_party/bcn_layer`) included. Only `third_party/dxvk`, needed to rebuild DXVK, has to be cloned by hand. The Gradle `FEX_ROOT` property or environment variable selects another FEX tree. Refer to the build configuration for toolchain and staging requirements.
 
 ## Install
 

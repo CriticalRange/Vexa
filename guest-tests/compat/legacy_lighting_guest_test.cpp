@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <functional>
 #include <vector>
-#include "../../../FEX/ThunkLibs/libGL/legacy_lighting_state.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/legacy_lighting_state.h"
 using GLenum=unsigned; using GLboolean=unsigned char; using GLint=int; using GLfloat=float; using GLdouble=double;
 constexpr GLboolean GL_TRUE=1, GL_FALSE=0;
 static unsigned gl_error;
@@ -18,7 +18,7 @@ State &S() { return state; }
 void run_or_record_callback(std::function<void()> f) { if(recording) commands.push_back(std::move(f)); else f(); }
 }
 #define VEXA_GL_GUEST_EXPORT
-#include "../../../FEX/ThunkLibs/libGL/legacy_lighting_guest.inc"
+#include "../../third_party/FEX/ThunkLibs/libGL/legacy_lighting_guest.inc"
 int main() {
   {
   vexa_lighting_guest::set_cap(0x0de1,true);

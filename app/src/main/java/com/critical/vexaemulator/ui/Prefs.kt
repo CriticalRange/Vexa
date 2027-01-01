@@ -31,6 +31,9 @@ object VexaPrefs {
         private set
     var detailedDxvkHud by mutableStateOf(false)
         private set
+    /** Frames per second and load over the game, whatever draws it. */
+    var gameStats by mutableStateOf(true)
+        private set
     var lastProgram by mutableStateOf<String?>(null)
         private set
     var libraryColumns by mutableStateOf(1)
@@ -46,6 +49,7 @@ object VexaPrefs {
         vulkan = prefs.getBoolean(KEY_VULKAN, false)
         padOverlay = prefs.getBoolean(KEY_PAD_OVERLAY, false)
         uncappedFps = prefs.getBoolean(KEY_UNCAPPED_FPS, false)
+        gameStats = prefs.getBoolean(KEY_GAME_STATS, true)
         detailedDxvkHud = prefs.getBoolean(KEY_DXVK_HUD, false)
         stretchFullscreen = prefs.getBoolean(KEY_STRETCH, true)
         lastProgram = prefs.getString(KEY_LAST_PROGRAM, null)
@@ -81,6 +85,11 @@ object VexaPrefs {
     fun updateUncappedFps(enabled: Boolean) {
         uncappedFps = enabled
         sp?.edit { putBoolean(KEY_UNCAPPED_FPS, enabled) }
+    }
+
+    fun updateGameStats(enabled: Boolean) {
+        gameStats = enabled
+        sp?.edit { putBoolean(KEY_GAME_STATS, enabled) }
     }
 
     fun updateDetailedDxvkHud(enabled: Boolean) {
@@ -133,6 +142,7 @@ object VexaPrefs {
     private const val KEY_PAD_OVERLAY = "pad_overlay"
     private const val KEY_STRETCH = "stretch_fullscreen"
     private const val KEY_UNCAPPED_FPS = "uncapped_fps"
+    private const val KEY_GAME_STATS = "game_stats"
     private const val KEY_DXVK_HUD = "detailed_dxvk_hud"
     private const val KEY_LAST_PROGRAM = "last_program"
     private const val KEY_LIBRARY_COLUMNS = "library_columns"

@@ -53,6 +53,8 @@ object ProtonVexa {
 
     fun vsyncFile(context: Context) = File(root(context), "tmp/vexa-vsync")
 
+    fun framesFile(context: Context) = File(root(context), "tmp/vexa-frames")
+
     fun prepare(context: Context, request: LaunchRequest, appId: String, rootfs: File): LaunchRequest {
         val root = root(context)
         require(isInstalled(context)) { "Proton VEXA is not on this phone: run ./gradlew assembleDebug with the phone connected" }
@@ -104,6 +106,7 @@ object ProtonVexa {
             "VEXA_X11_SOCKET=$socket",
             "VEXA_PAD_FILE=$padFile",
             "VEXA_VSYNC_FILE=$vsyncFile",
+            "VEXA_FRAMES_FILE=$root/tmp/vexa-frames",
             "VEXA_REFRESH_RATE=$refreshRate",
             // The shader cache and texture layers are in the APK, where Android's loader does not look for Wine.
             "VEXA_VULKAN_LAYER_PATH=$native",

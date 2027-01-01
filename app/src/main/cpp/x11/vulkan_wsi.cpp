@@ -2,6 +2,7 @@
 #include "vulkan_wsi.h"
 #include "x11_present.h"
 #include "performance_hints.h"
+#include "../runtime/frame_counter.h"
 #include "direct_present.h"
 #include "quarter_turn.h"
 #include <algorithm>
@@ -1202,6 +1203,7 @@ void PresentWorker(Swapchain &s) {
           i.pending = false;
           i.busy = r == VK_SUCCESS;
           if (viaX) i.withX = true;
+          if (r == VK_SUCCESS) Vexa_FrameShown();
           if (r != VK_SUCCESS) LatchError(s, r);
           s.jobs.pop_front();
           s.changed.notify_all();

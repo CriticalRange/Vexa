@@ -1,5 +1,5 @@
 #include <cassert>
-#include "../../../FEX/ThunkLibs/libGL/selection_draw_core.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/selection_draw_core.h"
 static std::vector<float> vertices(std::initializer_list<std::array<float,3>> points) {
   std::vector<float> out;
   for(auto p:points){float v[]={p[0],p[1],p[2],1,0,0,1,1,0,0,1,0,0,0,1};out.insert(out.end(),v,v+15);}return out;

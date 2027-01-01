@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <functional>
 #include <vector>
-#include "../../../FEX/ThunkLibs/libGL/vexa_evaluator_state.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/vexa_evaluator_state.h"
 using GLenum = unsigned; using GLdouble = double; using GLfloat = float; using GLint = int;
 #define VEXA_GL_GUEST_EXPORT
 static unsigned last_error;
@@ -13,7 +13,7 @@ State& S() { static State state; return state; }
 bool in_begin() { return S().inside; }
 void run_or_record_callback(std::function<void()> fn) { if(S().compiling) S().commands.push_back(std::move(fn)); else fn(); }
 }
-#include "../../../FEX/ThunkLibs/libGL/vexa_evaluator_guest.inc"
+#include "../../third_party/FEX/ThunkLibs/libGL/vexa_evaluator_guest.inc"
 
 int main() {
   using namespace vexa_eval;

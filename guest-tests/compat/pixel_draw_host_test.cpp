@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
-#include "../../../FEX/ThunkLibs/libGL/pixel_draw_host.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/pixel_draw_host.h"
 
 int main() {
   EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);

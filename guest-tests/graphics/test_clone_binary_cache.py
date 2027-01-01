@@ -4,7 +4,7 @@ import argparse
 import subprocess
 
 root = Path(__file__).resolve().parents[2]
-fex = root.parent / "FEX/ThunkLibs/libGL"
+fex = root / "third_party/FEX/ThunkLibs/libGL"
 parser = argparse.ArgumentParser()
 parser.add_argument("--out", type=Path, default=root / "logs/clone-cache-audit")
 args = parser.parse_args()

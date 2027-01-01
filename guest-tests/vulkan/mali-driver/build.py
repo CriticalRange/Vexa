@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-HEADERS = HERE.parents[3] / "FEX/External/Vulkan-Headers/include"
+HEADERS = HERE.parents[2] / "third_party/FEX/External/Vulkan-Headers/include"
 
 
 def words(path):

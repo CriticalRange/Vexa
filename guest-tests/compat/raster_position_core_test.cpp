@@ -1,7 +1,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
-#include "../../../FEX/ThunkLibs/libGL/raster_position_core.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/raster_position_core.h"
 
 using namespace vexa_raster;
 static Mat4 identity() { return {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}; }

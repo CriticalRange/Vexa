@@ -1,6 +1,6 @@
 #include <cassert>
 #include <cstdio>
-#include "../../../FEX/ThunkLibs/libGL/bitmap_unpack_core.h"
+#include "../../third_party/FEX/ThunkLibs/libGL/bitmap_unpack_core.h"
 int main() {
   using namespace vexa_pixel;
   Unpack unpack; unpack.alignment = 1;

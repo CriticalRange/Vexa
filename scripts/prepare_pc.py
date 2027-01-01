@@ -102,6 +102,8 @@ def thunkgen(fex, sdk, output):
         with tarfile.open(archive) as stream:
             stream.extractall(tools, filter="data")
         archive.unlink()
+    # Its own headers: another LLVM on this PC would otherwise lend it ones it cannot read.
+    headers = next((llvm / "lib/clang").iterdir())
     say("building thunkgen")
     cmake = sdk / "cmake/4.1.2/bin"
     script = output.parent / "build-thunkgen.cmd"
@@ -109,7 +111,8 @@ def thunkgen(fex, sdk, output):
         f'@call "{vcvars}" >nul || exit /b 1\r\n'
         f'"{cmake / "cmake.exe"}" -S "{fex / "Data/CMake/thunkgen_host"}" -B "{output}" -G Ninja '
         f'-DCMAKE_MAKE_PROGRAM="{(cmake / "ninja.exe").as_posix()}" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl '
-        f'-DLLVM_DIR="{(llvm / "lib/cmake/llvm").as_posix()}" -DClang_DIR="{(llvm / "lib/cmake/clang").as_posix()}" || exit /b 1\r\n'
+        f'-DLLVM_DIR="{(llvm / "lib/cmake/llvm").as_posix()}" -DClang_DIR="{(llvm / "lib/cmake/clang").as_posix()}" '
+        f'-DCLANG_RESOURCE_DIR="{headers.as_posix()}" || exit /b 1\r\n'
         f'"{cmake / "cmake.exe"}" --build "{output}" --target thunkgen\r\n', encoding="utf-8", newline="")
     try:
         run("cmd", "/c", script)
@@ -135,7 +138,7 @@ def x_server():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--fex-root", type=Path, default=ROOT.parent / "FEX")
+    parser.add_argument("--fex-root", type=Path, default=ROOT / "third_party/FEX")
     parser.add_argument("--sdk", type=Path)
     parser.add_argument("--thunkgen-dir", type=Path, help="default: <FEX>/build-thunkgen-host")
     options = parser.parse_args()
@@ -147,7 +150,8 @@ def main():
     x_server()
     if WINDOWS:
         write_if_changed(fex / ".hosttools/python3.cmd", f'@echo off\n"{sys.executable}" %*\n')
-        write_if_changed(fex / ".hosttools/pkg-config.cmd",
+        # CMake looks for this exact name; the guest libraries find it through PATH.
+        write_if_changed(fex / ".hosttools/pkg-config.bat",
                          '@echo off\nif "%1"=="--version" (echo 0.29.2) & exit /b 0\nexit /b 1\n')
         thunkgen(fex, options.sdk, options.thunkgen_dir or fex / "build-thunkgen-host")
 

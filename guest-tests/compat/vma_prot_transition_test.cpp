@@ -1,5 +1,5 @@
 // Which mprotect calls may keep translated code (FEX VMAProtTransition.h).
-#include "../../../FEX/Source/Tools/LinuxEmulation/LinuxSyscalls/VMAProtTransition.h"
+#include "../../third_party/FEX/Source/Tools/LinuxEmulation/LinuxSyscalls/VMAProtTransition.h"
 #include <cstdio>
 
 using FEX::HLE::VMATracking::NeedsCodeInvalidation;

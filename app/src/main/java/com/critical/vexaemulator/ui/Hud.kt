@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -62,13 +63,16 @@ import androidx.compose.ui.unit.em
 import com.critical.vexaemulator.guest.GuestProgram
 import com.critical.vexaemulator.logging.LogLevel
 import com.critical.vexaemulator.logging.VexaLogEntry
+import com.critical.vexaemulator.runtime.GameStats
 import com.critical.vexaemulator.ui.theme.MonospaceTypography
 import com.critical.vexaemulator.ui.theme.PillShape
 import com.critical.vexaemulator.ui.theme.VexaMotion
 import com.critical.vexaemulator.ui.theme.VexaTheme
 import com.critical.vexaemulator.ui.theme.resolveDark
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Slim glowing knob on the right screen edge. Horizontal drags report deltas so the
@@ -143,6 +147,8 @@ fun QuickPanel(
     onToggleStretch: (() -> Unit)? = null,
     vsyncOff: Boolean = false,
     onVsyncOff: ((Boolean) -> Unit)? = null,
+    statsOn: Boolean = false,
+    onStats: ((Boolean) -> Unit)? = null,
     onOpenKeyboard: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -216,6 +222,16 @@ fun QuickPanel(
                     onCheckedChange = onVsyncOff,
                 )
             }
+            if (onStats != null) {
+                Spacer(Modifier.height(8.dp))
+                SwitchRow(
+                    label = "Performance overlay",
+                    description = "FPS, slowest frame, CPU and temperature",
+                    checked = statsOn,
+                    icon = VexaGlyph.Activity,
+                    onCheckedChange = onStats,
+                )
+            }
             Spacer(Modifier.weight(1f))
             Row(
                 Modifier.fillMaxWidth().staggerIn(1),
@@ -250,6 +266,36 @@ fun QuickPanel(
             }
         }
     }
+}
+
+/** One line over the game, in its own scope so that the once-a-second change redraws nothing else. */
+@Composable
+fun GameStatsLine(stats: GameStats, modifier: Modifier = Modifier) {
+    val view = LocalView.current
+    var reading by remember(stats) { mutableStateOf<GameStats.Reading?>(null) }
+    LaunchedEffect(stats) {
+        while (true) {
+            if (view.isShown && view.windowVisibility == android.view.View.VISIBLE) {
+                withContext(Dispatchers.IO) { stats.read() }?.let { reading = it }
+            }
+            delay(1000)
+        }
+    }
+    val now = reading ?: return
+    Text(
+        listOfNotNull(
+            "${now.fps ?: "--"} FPS",
+            now.slowestMs?.let { "slowest $it ms" },
+            "CPU ${now.cpuPercent}%",
+            now.batteryCelsius?.let { "$it°C" },
+        ).joinToString("  "),
+        style = MonospaceTypography.labelSmall.copy(color = Color.White),
+        maxLines = 1,
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.Black.copy(alpha = 0.55f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
 }
 
 @Composable

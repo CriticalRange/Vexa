@@ -175,7 +175,7 @@ def main():
     sdk = Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
                or Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'Android/Sdk')
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--source', type=Path, default=ROOT.parent / 'dxvk')
+    parser.add_argument('--source', type=Path, default=ROOT / 'third_party/dxvk')
     parser.add_argument('--out', type=Path, default=ROOT / 'build', help='parent of the dxvk-<arch> build folders')
     parser.add_argument('--prefix', default='dxvk-', help='build folder name prefix')
     parser.add_argument('--arch', action='append', choices=list(TARGETS), help='repeat to build several; default all')

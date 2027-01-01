@@ -468,7 +468,7 @@ def main():
     parser.add_argument("--output", type=Path, default=DOWNLOADS / "proton-vexa")
     parser.add_argument("--reference", type=Path, default=DOWNLOADS / "proton-arm64ec/pkg",
                         help="GameNative's package, for the ICU DLLs and bitmap fonts")
-    parser.add_argument("--fex", type=Path, default=ROOT.parent / "FEX")
+    parser.add_argument("--fex", type=Path, default=ROOT / "third_party/FEX")
     parser.add_argument("--ndk", type=Path)
     parser.add_argument("--llvm-mingw", type=Path)
     parser.add_argument("--jobs", type=int, default=min(10, os.cpu_count() or 4))

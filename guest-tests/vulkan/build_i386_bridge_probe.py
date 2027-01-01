@@ -17,7 +17,7 @@ OUTPUT = ROOT / ('build/vulkan-i386-probe' if arch == 'i386' else 'build/vulkan-
 OUTPUT.parent.mkdir(exist_ok=True)
 subprocess.run([str(CC), '--target=' + triplet, '--sysroot=' + str(SYSROOT), '-fuse-ld=lld',
                 '-O1', '-Wall', '-Wextra', '-Werror',
-                '-I' + str(ROOT.parent / 'FEX/External/Vulkan-Headers/include'),
+                '-I' + str(ROOT / 'third_party/FEX/External/Vulkan-Headers/include'),
                 str(ROOT / 'guest-tests/vulkan/i386_bridge_probe.c'), '-o', str(OUTPUT),
                 '-L' + str(SYSROOT / 'usr/lib' / multiarch), '-l:libvulkan.so.1'], check=True)
 print(OUTPUT)

@@ -9,7 +9,7 @@ static GLuint current_index; static float current[4]; static unsigned calls;
 static void fexfn_pack_glVertexAttrib4f(GLuint index,float x,float y,float z,float w) {
  current_index=index; current[0]=x; current[1]=y; current[2]=z; current[3]=w; ++calls;
 }
-#include "../../../FEX/ThunkLibs/libGL/unsigned_byte_attrib_guest.inc"
+#include "../../third_party/FEX/ThunkLibs/libGL/unsigned_byte_attrib_guest.inc"
 int main() {
  // Every byte must retain its integer magnitude for the non-normalized API.
  for (unsigned n=0;n<256;++n) {

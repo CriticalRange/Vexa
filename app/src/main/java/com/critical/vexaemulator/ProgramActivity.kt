@@ -281,8 +281,8 @@ private fun ProgramScreen(
                             },
                         )
                         SwitchRow(
-                            label = "Performance overlay",
-                            description = "FPS, CPU and GPU load in DXVK games · applies on next launch",
+                            label = "DXVK details",
+                            description = "GPU load and shader compilation in DXVK games · applies on next launch",
                             checked = detailedHud,
                             icon = VexaGlyph.Activity,
                             onCheckedChange = {

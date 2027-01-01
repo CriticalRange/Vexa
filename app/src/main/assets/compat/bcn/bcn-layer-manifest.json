@@ -1,7 +1,7 @@
 {
   "source": "https://github.com/leegao/bcn_layer",
   "commit": "50993a2d51772567de9c36de4d523652773f0899",
-  "localSource": "../bcn_layer",
+  "localSource": "third_party/bcn_layer",
   "layer": "VK_LAYER_VEXA_bcn",
   "library": "libVkLayer_VEXA_bcn.so",
   "license": "MIT",
@@ -14,7 +14,7 @@
   "gpuCounters": false,
   "shaderCompiler": "Slang 2026.22 GLSL output + NDK glslc",
   "patchSha256": "13fba5ab88691b8fd10de908988b012e844e88fcd950df8442e0c3e8ce53419d",
-  "binarySha256": "5c45172723bc4bdadc0563da5e861fde79ed14c107123a4d4d37cd51de843f91",
+  "binarySha256": "ed3ff19c7b41cae9430ed6c38ee45c7fb7c4835e7752b7a59ee402681265aee1",
   "sourceHashes": {
     "CMakeLists.txt": "f8f7918694bb96e0b12e34bac04a44dc381b5bef2e6353187dec5f7751c37026",
     "libbcn_layer.json.in": "80229377d4251cbac12da44ccde8e2981af4239cea5e5ff41d603090114a85e2",
