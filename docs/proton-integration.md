@@ -50,6 +50,33 @@ opengl32.dll -> win32u (EGL, WINE_USE_EGL=1) -> libEGL.so.1 = libvexaegl.so (pro
 Brotato for Windows on the 144 Hz phone, 2027-01-02: 144.0 FPS in the menu and 142.2 in the first wave, 98.7 % of
 the frames on time. The same menu through the X server had 127.5 FPS, 86.6 % on time.
 
+## Windows without the X server (winevexa.drv)
+
+With "Direct display" on a game's page, or `VEXA_GRAPHICS_DRIVER=vexa` in its environment, Wine shows its windows through a driver of our own
+(`scripts/patches/proton/0010-winevexa-drv.patch`) and no X server runs. `x11` is the default. Linux games, games that
+need Valve's Steam client, and phones older than Android 12 always use the X server. OpenGL games have to stay on `x11`:
+`x11/gl_present.cpp` wants an X window.
+
+The app side (`winedrv/compositor.cpp`, in the activity) only puts pictures where it is told: Wine itself
+moves, stacks, resizes and activates windows, as in a virtual desktop. Each top-level window is a layer of
+Android's compositor and a game's picture is a layer inside its window, so the X server's extra draw is gone.
+
+- **Connections** (`winedrv/protocol.h`, 64-byte records). Each Wine process has one for windows, cursor, modes and
+  clipboard. Each window's GDI content and each swapchain has one more, because receiving an `AHardwareBuffer`
+  from a socket may swallow what follows it; the sender waits for `READY` after each buffer.
+- **GDI content** goes from Wine's bitmap into up to three RGBA buffers, only where it changed.
+- **Vulkan**: `winedrv/driver_wsi.cpp` stands before `x11/vulkan_wsi.cpp` and takes Xlib surfaces without a display,
+  whose window number is the driver's surface number (always above 32 bits). The game draws in its own format, BGRA
+  included; the GPU turns the frame into one of six RGBA buffers. This holds for windowed games too.
+- **Input** goes to the oldest process, the one that owns the desktop. The app keeps the cursor's position, so moving
+  it costs no round trip. A hidden cursor that the program keeps putting back is taken for a camera, and then only
+  distances are sent.
+- **Modes**: programs get a list of usual sizes, and the display hardware scales.
+- When the app goes away, the driver and the swapchains drop what they have and the game runs on unseen.
+
+`python guest-tests/winedrv/run.py <clang++>` tests the protocol and the logic on the PC, and that the headers in
+the patch are the app's.
+
 ## Saves and the user's name
 
 The Windows user is `steamuser`, as in Valve's Proton (patch 0012). GameNative's patches call it `xuser`, and the

@@ -186,6 +186,7 @@ private fun ProgramScreen(
     var uncapped by remember(programId) { mutableStateOf(VexaPrefs.uncappedFor(programId)) }
     var detailedHud by remember(programId) { mutableStateOf(VexaPrefs.detailedDxvkHudFor(programId)) }
     var padKeys by remember(programId) { mutableStateOf(VexaPrefs.padKeysFor(programId)) }
+    var wineDriver by remember(programId) { mutableStateOf(VexaPrefs.wineDriverFor(programId)) }
     var stretch by remember(programId) { mutableStateOf(VexaPrefs.stretchFor(programId)) }
     var actionHeight by remember { mutableIntStateOf(0) }
     val actionBottom = with(LocalDensity.current) { actionHeight.toDp() } + 16.dp
@@ -258,6 +259,16 @@ private fun ProgramScreen(
                             onCheckedChange = {
                                 padKeys = it
                                 VexaPrefs.updatePadKeysFor(programId, it)
+                            },
+                        )
+                        SwitchRow(
+                            label = "Direct display (experimental)",
+                            description = "Without the X server · not for OpenGL games · applies on next launch",
+                            checked = wineDriver,
+                            icon = VexaGlyph.Cube,
+                            onCheckedChange = {
+                                wineDriver = it
+                                VexaPrefs.updateWineDriverFor(programId, it)
                             },
                         )
                         SwitchRow(

@@ -106,6 +106,8 @@ import com.critical.vexaemulator.ui.theme.VexaTheme
 import com.critical.vexaemulator.ui.theme.VoidColors
 import com.critical.vexaemulator.ui.theme.resolveDark
 import com.critical.vexaemulator.x11.ProtonLaunch
+import com.critical.vexaemulator.winedrv.WineSession
+import com.critical.vexaemulator.x11.GameSession
 import com.critical.vexaemulator.x11.ProtonSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -146,7 +148,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var guestLaunchStarted = false
     private var presentedView by mutableStateOf<View?>(null)
     private var windowsGuest by mutableStateOf(false)
-    private var proton: ProtonSession? = null
+    private var proton: GameSession? = null
     private var protonRequest: LaunchRequest? = null
     private fun directLaunchRequest(): LaunchRequest? {
         if (!intent.getBooleanExtra(EXTRA_DIRECT_LAUNCH, false)) return null
@@ -931,6 +933,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                         VexaPrefs.updateStretchFor(id, next)
                         VexaPrefs.updateStretchFullscreen(next)
                         guestRootfs?.let { publishFitMode(it) }
+                        (proton as? WineSession)?.stretch = next
                     },
                     onVsyncOff = { off ->
                         VexaPrefs.updateUncappedFor(intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty(), off)
@@ -1169,7 +1172,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
             val down = event.action == KeyEvent.ACTION_DOWN
             if (down && event.repeatCount > 0) return true
-            session.view.sendKeyEvent(0, event.keyCode, down)
+            session.key(event.keyCode, down)
             return true
         }
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
@@ -1365,7 +1368,8 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 return@launch
             }.let { request ->
                 val extra = intent.getStringArrayExtra(EXTRA_EXTRA_ENV)?.toList().orEmpty()
-                request.copy(launchEnv = request.launchEnv + extra)
+                val driver = if (VexaPrefs.wineDriverFor(program.id)) listOf("VEXA_GRAPHICS_DRIVER=vexa") else emptyList()
+                request.copy(launchEnv = request.launchEnv + driver + extra)
             }
             if (ProtonLaunch.isWindowsExecutable(request)) {
                 startWindowsGuest(request)
@@ -1597,16 +1601,15 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         bootLandscape = true
         surfaceSizeLabel = "${ProtonLaunch.SCREEN_WIDTH}×${ProtonLaunch.SCREEN_HEIGHT}"
         protonRequest = prepared
-        val session =
-            ProtonSession(
-                context = this,
-                onRendererReady = { tryFinishProtonLaunch() },
-                onFailed = { message ->
-                    VexaLogger.log(LogLevel.ERROR, LogCategory.FAILURE, message)
-                    reportGameFailure("The game display could not start. Try again or review graphics settings. Open logs for details.")
-                    closeGameActivity()
-                },
-            )
+        val onFailed = { message: String ->
+            VexaLogger.log(LogLevel.ERROR, LogCategory.FAILURE, message)
+            reportGameFailure("The game display could not start. Try again or review graphics settings. Open logs for details.")
+            closeGameActivity()
+        }
+        val session: GameSession =
+            if ("VEXA_GRAPHICS_DRIVER=vexa" in prepared.launchEnv) {
+                WineSession(this, VexaPrefs.stretchFor(intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty()), { tryFinishProtonLaunch() }, onFailed)
+            } else ProtonSession(this, { tryFinishProtonLaunch() }, onFailed)
         proton = session
         presentedView = session.view
         session.start(JFile(prepared.rootfsPath))

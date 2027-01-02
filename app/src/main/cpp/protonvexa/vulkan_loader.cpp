@@ -36,7 +36,7 @@
 #include <vulkan/vulkan.h>
 
 #include "frame_pace.h"
-#include "../x11/vulkan_wsi.h"
+#include "../winedrv/driver_wsi.h"
 #include "../x11/performance_hints.h"
 #include "spirv_fixes.h"
 #include "spirv_geometry.h"
@@ -109,7 +109,7 @@ template <class T> T Exported(const char *name) {
 #define REAL(name) Exported<PFN_##name>(#name)
 
 template <class T> T Wsi(const char *name) {
-    return reinterpret_cast<T>(Vexa_X11VulkanGetProcAddr(name));
+    return reinterpret_cast<T>(Vexa_DriverVulkanGetProcAddr(name));
 }
 
 // --- device table -------------------------------------------------------------------------------
@@ -273,6 +273,8 @@ VkResult CreateWindowSurface(VkInstance instance, uint32_t window, VkSurfaceKHR 
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL CreateXlibSurface(VkInstance instance, const VkXlibSurfaceCreateInfoKHR *info, const VkAllocationCallbacks *, VkSurfaceKHR *out) {
+    // winevexa.drv has no display, and its surfaces have 64-bit numbers.
+    if (!info->dpy) return Wsi<VkResult (*)(VkInstance, uint64_t, VkSurfaceKHR *)>("VexaCreateDriverSurface")(instance, info->window, out);
     return CreateWindowSurface(instance, static_cast<uint32_t>(info->window), out);
 }
 
@@ -893,7 +895,7 @@ template <size_t N> void *Lookup(const Entry (&entries)[N], const char *name) {
 void *DeviceFunction(const char *name, void *real) {
     if (!real) return nullptr;
     if (void *own = Lookup(kDeviceEntries, name)) return own;
-    if (void *own = Vexa_X11VulkanGetProcAddr(name)) return own;
+    if (void *own = Vexa_DriverVulkanGetProcAddr(name)) return own;
     return real;
 }
 
@@ -995,7 +997,7 @@ void *Presentation(const char *name) {
     };
     for (const auto &[entry, function] : kEntries)
         if (!std::strcmp(entry, name)) return function();
-    return Vexa_X11VulkanGetProcAddr(name);
+    return Vexa_DriverVulkanGetProcAddr(name);
 }
 
 // The bridge's surface and swapchain functions replace Android's in every case.

@@ -231,6 +231,13 @@ target_compile_options(vexadisplay PRIVATE -O2 -g -Wall -Wextra)
 target_link_options(vexadisplay PRIVATE -static-libstdc++ -Wl,--no-undefined)
 target_link_libraries(vexadisplay android log dl)
 
+# The screen for Wine's winevexa.drv, in the activity's process.
+add_library(vexadesktop SHARED winedrv/compositor.cpp)
+target_compile_features(vexadesktop PRIVATE cxx_std_20)
+target_compile_options(vexadesktop PRIVATE -O2 -g -Wall -Wextra)
+target_link_options(vexadesktop PRIVATE -static-libstdc++ -Wl,--no-undefined)
+target_link_libraries(vexadesktop android log dl)
+
 # Proton VEXA: native ARM64 Wine runs in processes of its own, which load these libraries. Wine looks
 # them up by the names used on Linux; links in the runtime's lib directory lead there.
 add_library(vexaexec SHARED protonvexa/exec_bridge.c)
@@ -241,7 +248,7 @@ target_link_libraries(vexaalsa aaudio)
 add_library(vexasdl SHARED protonvexa/sdl_gamepad.cpp)
 # The Vulkan library presents through the same X11 code as the x86 runtime.
 add_library(vexavulkan SHARED
-    runtime/frame_counter.cpp protonvexa/vulkan_loader.cpp x11/vulkan_wsi.cpp x11/x11_present.cpp x11/direct_present.cpp x11/quarter_turn.cpp)
+    runtime/frame_counter.cpp protonvexa/vulkan_loader.cpp winedrv/driver_wsi.cpp x11/vulkan_wsi.cpp x11/x11_present.cpp x11/direct_present.cpp x11/quarter_turn.cpp)
 target_compile_definitions(vexavulkan PRIVATE VEXA_PACED_BY_LOADER)
 foreach(VEXA_TURNING_TARGET vexa vexavulkan)
     add_dependencies(${VEXA_TURNING_TARGET} vexashaders)

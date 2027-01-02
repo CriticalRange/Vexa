@@ -380,6 +380,9 @@ class Build:
         env = dict(os.environ, PATH=path)
         for name, triple, target in (("fex-ec", "arm64ec", "arm64ecfex"), ("fex-wow", "aarch64", "wow64fex")):
             folder = self.b / name
+            cache = folder / "CMakeCache.txt"
+            if cache.is_file() and f"CMAKE_HOME_DIRECTORY:INTERNAL={Path(self.args.fex).resolve().as_posix()}\n" not in cache.read_text(encoding="utf-8"):
+                shutil.rmtree(folder)  # made for a FEX tree that was somewhere else
             if not (folder / "build.ninja").is_file():
                 self.run([cmake / "cmake.exe", "-S", self.args.fex, "-B", folder, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
                           f"-DCMAKE_TOOLCHAIN_FILE={(self.args.fex / 'Data/CMake/toolchain_mingw.cmake').as_posix()}",

@@ -14,8 +14,8 @@ public:
     QuarterTurn &operator=(const QuarterTurn &) = delete;
     ~QuarterTurn() { Destroy(); }
 
-    /// `width` x `height` is the frame's size, R8G8B8A8_UNORM the format of both images.
-    bool Create(VkDevice device, Loader load, uint32_t width, uint32_t height, uint32_t images);
+    /// `width` x `height` is the frame's size and `from` its format; what is drawn into is R8G8B8A8_UNORM.
+    bool Create(VkDevice device, Loader load, uint32_t width, uint32_t height, uint32_t images, VkFormat from = VK_FORMAT_R8G8B8A8_UNORM);
     /// Records the drawing of `from` (GENERAL layout) into `to`, which is `height` x `width` and ends in GENERAL.
     bool Record(VkCommandBuffer commands, VkImage from, VkImage to);
     void Destroy();
@@ -24,6 +24,7 @@ private:
     VkDevice device_{};
     Loader load_{};
     uint32_t width_ = 0, height_ = 0;
+    VkFormat from_{};
     VkRenderPass pass_{};
     VkDescriptorSetLayout setLayout_{};
     VkPipelineLayout layout_{};

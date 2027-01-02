@@ -7,6 +7,7 @@ import android.view.Display
 import com.critical.vexaemulator.epic.EpicIdentity
 import com.critical.vexaemulator.runtime.LaunchRequest
 import com.critical.vexaemulator.steam.SteamClientHost
+import com.critical.vexaemulator.winedrv.WineSession
 import java.io.File
 
 /**
@@ -63,6 +64,7 @@ object ProtonVexa {
                 padFile = padFile(context).path, vsyncFile = vsyncFile(context).path,
                 refreshRate = refreshRate(context),
                 overrides = request.launchEnv,
+                desktop = WineSession.socket(context).path.takeIf { WineSession.isWanted(context, request.launchEnv) },
             ),
         )
     }
@@ -75,6 +77,7 @@ object ProtonVexa {
     internal fun environment(
         root: String, native: String, glHost: String, appId: String, home: String, prefix: String, socket: String, version: String,
         graphics: List<String>, padFile: String, vsyncFile: String, refreshRate: Float, overrides: List<String>,
+        desktop: String? = null,
     ): List<String> {
         val pinned = listOf(
             // The X server owns the screen; the worker needs no Surface.
@@ -82,6 +85,9 @@ object ProtonVexa {
             "VEXA_WINE_ROOT=$root",
             "VEXA_WINE_VERSION=$version",
             "VEXA_X11_SOCKET=$socket",
+            // Which driver Wine shows its windows with, and where winevexa.drv finds the app.
+            "VEXA_GRAPHICS_DRIVER=${if (desktop != null) "vexa" else "x11"}",
+            "VEXA_DRIVER_SOCKET=${desktop.orEmpty()}",
             "VEXA_PAD_FILE=$padFile",
             "VEXA_VSYNC_FILE=$vsyncFile",
             "VEXA_FRAMES_FILE=$root/tmp/vexa-frames",

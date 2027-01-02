@@ -116,6 +116,9 @@ object VexaPrefs {
     /** Windows games see a real controller; this sends keys and clicks instead. */
     fun padKeysFor(programId: String): Boolean = gameBool(programId, "pad_keys", false)
     fun updatePadKeysFor(programId: String, enabled: Boolean) = putGameBool(programId, "pad_keys", enabled)
+    /** Windows games without an X server, see winedrv/WineSession.kt. */
+    fun wineDriverFor(programId: String): Boolean = gameBool(programId, "wine_driver", false)
+    fun updateWineDriverFor(programId: String, enabled: Boolean) = putGameBool(programId, "wine_driver", enabled)
     fun stretchFor(programId: String): Boolean = gameBool(programId, "stretch", stretchFullscreen)
 
     fun updateVulkanFor(programId: String, enabled: Boolean) = putGameBool(programId, "vulkan", enabled)

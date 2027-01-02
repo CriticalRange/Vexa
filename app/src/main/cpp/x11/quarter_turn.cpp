@@ -13,12 +13,13 @@ constexpr VkFormat kFormat = VK_FORMAT_R8G8B8A8_UNORM;
 
 #define VK(name) reinterpret_cast<PFN_##name>(load_(#name))
 
-bool QuarterTurn::Create(VkDevice device, Loader load, uint32_t width, uint32_t height, uint32_t images) {
+bool QuarterTurn::Create(VkDevice device, Loader load, uint32_t width, uint32_t height, uint32_t images, VkFormat from) {
     Destroy();
     device_ = device;
     load_ = load;
     width_ = width;
     height_ = height;
+    from_ = from;
 
     VkAttachmentDescription target{};
     target.format = kFormat;
@@ -110,7 +111,7 @@ bool QuarterTurn::Record(VkCommandBuffer commands, VkImage from, VkImage to) {
         VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         view.image = n ? to : from;
         view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        view.format = kFormat;
+        view.format = n ? kFormat : from_;
         view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         if (VK(vkCreateImageView)(device_, &view, nullptr, &views[n]) != VK_SUCCESS) return false;
         views_.push_back(views[n]);

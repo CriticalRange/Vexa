@@ -1,0 +1,1871 @@
+winevexa.drv: a display driver that shows windows in the VEXA app without an X server.
+
+The driver sends every window's place, order and pixels over a Unix socket to the app, where each window is a layer
+of Android's compositor, and gets input from there (protocol.h; the app's side is app/src/main/cpp/winedrv). Vulkan
+and OpenGL frames don't pass through Wine: their libraries send them to the app under the number of the surface.
+
+explorer: VEXA_GRAPHICS_DRIVER chooses the driver of a launch, before the registry. winex11.drv stays the default.
+win32u: this driver has all display modes itself, so none are emulated, and it shows the frames of other processes
+without reading them back.
+
+protocol.h, wire_io.h, pixel_stream.h, modes.h and pixels.h are copies of the app's; guest-tests/winedrv/run.py
+compares them.
+
+Applies after 0008.
+
+diff --git a/configure b/configure
+index 49f65e5..9ba964f 100644
+--- a/configure
++++ b/configure
+@@ -23894,6 +23894,7 @@ wine_fn_config_makefile dlls/wineps16.drv16 enable_win16
+ wine_fn_config_makefile dlls/winepulse.drv enable_winepulse_drv
+ wine_fn_config_makefile dlls/wineusb.sys enable_wineusb_sys
+ wine_fn_config_makefile dlls/winevulkan enable_winevulkan
++wine_fn_config_makefile dlls/winevexa.drv enable_winevexa_drv
+ wine_fn_config_makefile dlls/winewayland.drv enable_winewayland_drv
+ wine_fn_config_makefile dlls/winex11.drv enable_winex11_drv
+ wine_fn_config_makefile dlls/winexinput.sys enable_winexinput_sys
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 2cb2eb7..17faa1a 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -3111,6 +3111,8 @@ static BOOL lock_display_devices( BOOL force )
+     init_display_driver(); /* make sure to load the driver before anything else */
+ 
+     if (user_driver->pHasWindowManager( "steamcompmgr" )) emulate_modeset = FALSE;
++    /* winevexa.drv has every mode, and the phone's display hardware scales them */
++    if (user_driver->pHasWindowManager( "vexa" )) emulate_modeset = emulate_modelist = FALSE;
+ 
+     pthread_mutex_lock( &display_lock );
+ 
+diff --git a/dlls/win32u/vulkan.c b/dlls/win32u/vulkan.c
+index 13208f3..988d9d2 100644
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -3083,6 +3083,8 @@ fail:
+ 
+ static BOOL readback_wanted( struct surface *surface )
+ {
++    /* winevexa.drv puts the frames of other processes into the window without a copy */
++    if (user_driver->pHasWindowManager( "vexa" )) return FALSE;
+     return surface->hwnd && surface->hwnd != NtUserGetDesktopWindow() &&
+            !is_current_process_window( surface->hwnd );
+ }
+diff --git a/dlls/winevexa.drv/Makefile.in b/dlls/winevexa.drv/Makefile.in
+new file mode 100644
+index 0000000..944c0cd
+--- /dev/null
++++ b/dlls/winevexa.drv/Makefile.in
+@@ -0,0 +1,13 @@
++MODULE = winevexa.drv
++UNIXLIB = winevexa.so
++UNIX_LIBS = -lwin32u -lnativewindow $(PTHREAD_LIBS)
++IMPORTS = user32 win32u
++
++SOURCES = \
++	display.c \
++	dllmain.c \
++	graphics.c \
++	input.c \
++	main.c \
++	version.rc \
++	window.c
+diff --git a/dlls/winevexa.drv/display.c b/dlls/winevexa.drv/display.c
+new file mode 100644
+index 0000000..ba20764
+--- /dev/null
++++ b/dlls/winevexa.drv/display.c
+@@ -0,0 +1,105 @@
++/*
++ * winevexa.drv - the Windows screen, whose size programs choose and the phone scales
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++#include "vexadrv.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(vexadrv);
++
++#define NEXT_DEVMODEW(mode) ((DEVMODEW *)((char *)((mode) + 1) + (mode)->dmDriverExtra))
++
++static pthread_mutex_t mode_mutex = PTHREAD_MUTEX_INITIALIZER;
++static struct vexa_mode current = {1280, 720, 60};
++static int panel_rate = 60;
++
++void set_current_mode( const struct vexa_wire *record )
++{
++    pthread_mutex_lock( &mode_mutex );
++    current.width = record->mode.width;
++    current.height = record->mode.height;
++    current.rate = record->mode.rate;
++    if (record->id) panel_rate = record->id;
++    pthread_mutex_unlock( &mode_mutex );
++}
++
++/* Not really one. win32u asks for it to leave changing modes to this driver, see lock_display_devices. */
++BOOL VEXA_HasWindowManager( const char *name )
++{
++    return !strcmp( name, "vexa" );
++}
++
++static void fill_devmode( DEVMODEW *devmode, const struct vexa_mode *mode )
++{
++    memset( devmode, 0, sizeof(*devmode) );
++    devmode->dmSize = sizeof(*devmode);
++    devmode->dmFields = DM_DISPLAYORIENTATION | DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFLAGS | DM_DISPLAYFREQUENCY;
++    devmode->dmDisplayOrientation = DMDO_DEFAULT;
++    devmode->dmBitsPerPel = 32;
++    devmode->dmPelsWidth = mode->width;
++    devmode->dmPelsHeight = mode->height;
++    devmode->dmDisplayFrequency = mode->rate;
++}
++
++UINT VEXA_UpdateDisplayDevices( const struct gdi_device_manager *manager, void *param )
++{
++    struct vexa_mode now, modes[VEXA_MAX_MODES];
++    DEVMODEW devmode, devmodes[VEXA_MAX_MODES];
++    struct gdi_monitor monitor = {0};
++    struct pci_id pci_id = {0};
++    int count, i;
++
++    pthread_mutex_lock( &mode_mutex );
++    now = current;
++    count = vexa_mode_list( now, panel_rate, modes );
++    pthread_mutex_unlock( &mode_mutex );
++
++    fill_devmode( &devmode, &now );
++    devmode.dmFields |= DM_POSITION;
++    for (i = 0; i < count; i++) fill_devmode( &devmodes[i], &modes[i] );
++    SetRect( &monitor.rc_monitor, 0, 0, now.width, now.height );
++    monitor.rc_work = monitor.rc_monitor;
++
++    manager->add_gpu( NULL, &pci_id, NULL, param );
++    manager->add_source( "VEXA", DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE,
++                         NtUserGetSystemDpiForProcess( NULL ), param );
++    manager->add_monitor( &monitor, param );
++    manager->add_modes( &devmode, count, devmodes, param );
++    return STATUS_SUCCESS;
++}
++
++LONG VEXA_ChangeDisplaySettings( LPDEVMODEW displays, LPCWSTR primary_name, HWND hwnd, DWORD flags, LPVOID param )
++{
++    struct vexa_wire record = vexa_wire_make( VEXA_MODE, 0 );
++    DEVMODEW *mode = displays; /* there is only one display */
++
++    if (!mode->dmSize || !vexa_wire_sane_size( mode->dmPelsWidth, mode->dmPelsHeight )) return DISP_CHANGE_BADMODE;
++    record.mode.width = mode->dmPelsWidth;
++    record.mode.height = mode->dmPelsHeight;
++    record.mode.rate = mode->dmFields & DM_DISPLAYFREQUENCY && mode->dmDisplayFrequency > 1 ? mode->dmDisplayFrequency : 60;
++    TRACE( "%dx%d at %d Hz\n", record.mode.width, record.mode.height, record.mode.rate );
++    /* win32u asks for the current mode right after this; the app tells the other processes */
++    set_current_mode( &record );
++    send_to_app( &record, NULL, 0 );
++    return DISP_CHANGE_SUCCESSFUL;
++}
+diff --git a/dlls/winevexa.drv/dllmain.c b/dlls/winevexa.drv/dllmain.c
+new file mode 100644
+index 0000000..d101704
+--- /dev/null
++++ b/dlls/winevexa.drv/dllmain.c
+@@ -0,0 +1,44 @@
++/*
++ * winevexa.drv - Windows side
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winternl.h"
++#include "wine/unixlib.h"
++#include "unixlib.h"
++
++/* Returns when the app is gone. The game goes on without a picture; the app stops it if it wants to. */
++static DWORD WINAPI read_events_thread( void *arg )
++{
++    return WINE_UNIX_CALL( vexadrv_unix_func_read_events, NULL );
++}
++
++BOOL WINAPI DllMain( HINSTANCE instance, DWORD reason, void *reserved )
++{
++    HANDLE thread;
++
++    if (reason != DLL_PROCESS_ATTACH) return TRUE;
++
++    DisableThreadLibraryCalls( instance );
++    if (__wine_init_unix_call()) return FALSE;
++    if (WINE_UNIX_CALL( vexadrv_unix_func_init, NULL )) return FALSE;
++    if ((thread = CreateThread( NULL, 0, read_events_thread, NULL, 0, NULL ))) CloseHandle( thread );
++    return TRUE;
++}
+diff --git a/dlls/winevexa.drv/graphics.c b/dlls/winevexa.drv/graphics.c
+new file mode 100644
+index 0000000..c7f1873
+--- /dev/null
++++ b/dlls/winevexa.drv/graphics.c
+@@ -0,0 +1,182 @@
++/*
++ * winevexa.drv - Vulkan and OpenGL
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++
++#include <dlfcn.h>
++
++#include "vexadrv.h"
++
++#include "wine/vulkan.h"
++#include "wine/vulkan_driver.h"
++#include "wine/opengl_driver.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(vexadrv);
++
++/* VEXA's Vulkan library takes an Xlib surface without a display for one of ours. */
++static VkResult VEXA_vulkan_surface_create( HWND hwnd, BOOL raw, const struct vulkan_instance *instance,
++                                            VkSurfaceKHR *handle, struct client_surface **client )
++{
++    VkXlibSurfaceCreateInfoKHR info = {.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR};
++    VkResult res;
++
++    if (!(*client = create_client_surface( hwnd ))) return VK_ERROR_OUT_OF_HOST_MEMORY;
++    info.window = client_surface_id( *client );
++    if ((res = instance->p_vkCreateXlibSurfaceKHR( instance->host.instance, &info, NULL, handle )))
++    {
++        ERR( "no surface for window %p, res %d\n", hwnd, res );
++        client_surface_release( *client );
++        *client = NULL;
++    }
++    return res;
++}
++
++static VkBool32 VEXA_get_physical_device_presentation_support( struct vulkan_physical_device *physical_device, uint32_t index )
++{
++    return physical_device->instance->p_vkGetPhysicalDeviceXlibPresentationSupportKHR( physical_device->host.physical_device, index, NULL, 0 );
++}
++
++static void VEXA_map_instance_extensions( struct vulkan_instance_extensions *extensions )
++{
++    if (extensions->has_VK_KHR_win32_surface) extensions->has_VK_KHR_xlib_surface = 1;
++    if (extensions->has_VK_KHR_xlib_surface) extensions->has_VK_KHR_win32_surface = 1;
++}
++
++static void VEXA_map_device_extensions( struct vulkan_device_extensions *extensions )
++{
++    if (extensions->has_VK_KHR_external_memory_win32) extensions->has_VK_KHR_external_memory_fd = 1;
++    if (extensions->has_VK_KHR_external_memory_fd) extensions->has_VK_KHR_external_memory_win32 = 1;
++    if (extensions->has_VK_KHR_external_semaphore_win32) extensions->has_VK_KHR_external_semaphore_fd = 1;
++    if (extensions->has_VK_KHR_external_semaphore_fd) extensions->has_VK_KHR_external_semaphore_win32 = 1;
++    if (extensions->has_VK_KHR_external_fence_win32) extensions->has_VK_KHR_external_fence_fd = 1;
++    if (extensions->has_VK_KHR_external_fence_fd) extensions->has_VK_KHR_external_fence_win32 = 1;
++}
++
++static const struct vulkan_driver_funcs vulkan_funcs =
++{
++    .p_vulkan_surface_create = VEXA_vulkan_surface_create,
++    .p_get_physical_device_presentation_support = VEXA_get_physical_device_presentation_support,
++    .p_map_instance_extensions = VEXA_map_instance_extensions,
++    .p_map_device_extensions = VEXA_map_device_extensions,
++};
++
++UINT VEXA_VulkanInit( UINT version, void *vulkan_handle, const struct vulkan_driver_funcs **driver_funcs )
++{
++    if (version != WINE_VULKAN_DRIVER_VERSION)
++    {
++        ERR( "win32u wants version %u but driver has %u\n", version, WINE_VULKAN_DRIVER_VERSION );
++        return STATUS_INVALID_PARAMETER;
++    }
++    *driver_funcs = &vulkan_funcs;
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *  OpenGL, for an EGL library that knows our surfaces: the native window is the surface's id, which
++ *  never fits into 32 bits, and the frames go to the app as pixel_stream.h says. Such a library exports
++ *  vexa_surface_size, because it has no other way to learn the window's size. Without that
++ *  function there is no OpenGL.
++ */
++
++static void (*surface_size)( UINT64 id, int width, int height );
++static const struct egl_platform *egl;
++static const struct opengl_funcs *funcs;
++
++static void update_size( struct client_surface *client )
++{
++    RECT rect = {0};
++
++    NtUserGetClientRect( client->hwnd, &rect, NtUserGetDpiForWindow( client->hwnd ) );
++    surface_size( client_surface_id( client ), max( 1, rect.right ), max( 1, rect.bottom ) );
++}
++
++static void vexa_drawable_destroy( struct opengl_drawable *base )
++{
++}
++
++static void vexa_drawable_flush( struct opengl_drawable *base, UINT flags )
++{
++    if (flags & GL_FLUSH_INTERVAL) funcs->p_eglSwapInterval( egl->display, abs( base->interval ) );
++    if (flags & GL_FLUSH_UPDATED && base->client->hwnd) update_size( base->client );
++}
++
++static BOOL vexa_drawable_swap( struct opengl_drawable *base )
++{
++    client_surface_present( base->client );
++    return funcs->p_eglSwapBuffers( egl->display, base->surface );
++}
++
++static const struct opengl_drawable_funcs vexa_drawable_funcs =
++{
++    .destroy = vexa_drawable_destroy,
++    .flush = vexa_drawable_flush,
++    .swap = vexa_drawable_swap,
++};
++
++static BOOL VEXA_opengl_surface_create( HWND hwnd, BOOL raw, int format, struct opengl_drawable **drawable )
++{
++    EGLConfig config = egl->configs[(format - 1) % egl->config_count];
++    struct opengl_drawable *previous, *gl;
++    struct client_surface *client;
++
++    if ((previous = *drawable) && previous->format == format) return TRUE;
++    if (!(client = create_client_surface( hwnd ))) return FALSE;
++    update_size( client );
++    gl = opengl_drawable_create( sizeof(*gl), &vexa_drawable_funcs, format, client );
++    client_surface_release( client );
++    if (!gl) return FALSE;
++    if (!(gl->surface = funcs->p_eglCreateWindowSurface( egl->display, config, (EGLNativeWindowType)client_surface_id( client ), NULL )))
++    {
++        opengl_drawable_release( gl );
++        return FALSE;
++    }
++    if (previous) opengl_drawable_release( previous );
++    *drawable = gl;
++    return TRUE;
++}
++
++static void VEXA_init_egl_platform( struct egl_platform *platform )
++{
++    platform->type = EGL_PLATFORM_ANDROID_KHR;
++    platform->native_display = EGL_DEFAULT_DISPLAY;
++    egl = platform;
++}
++
++static struct opengl_driver_funcs opengl_funcs_of_driver;
++
++UINT VEXA_OpenGLInit( UINT version, const struct opengl_funcs *opengl_funcs, const struct opengl_driver_funcs **driver_funcs )
++{
++    if (version != WINE_OPENGL_DRIVER_VERSION)
++    {
++        ERR( "opengl32 wants version %u but driver has %u\n", version, WINE_OPENGL_DRIVER_VERSION );
++        return STATUS_INVALID_PARAMETER;
++    }
++    if (!opengl_funcs->egl_handle || !(surface_size = dlsym( opengl_funcs->egl_handle, "vexa_surface_size" ))) return STATUS_NOT_SUPPORTED;
++    funcs = opengl_funcs;
++    opengl_funcs_of_driver = **driver_funcs;
++    opengl_funcs_of_driver.p_init_egl_platform = VEXA_init_egl_platform;
++    opengl_funcs_of_driver.p_surface_create = VEXA_opengl_surface_create;
++    *driver_funcs = &opengl_funcs_of_driver;
++    return STATUS_SUCCESS;
++}
+diff --git a/dlls/winevexa.drv/input.c b/dlls/winevexa.drv/input.c
+new file mode 100644
+index 0000000..0c7b59f
+--- /dev/null
++++ b/dlls/winevexa.drv/input.c
+@@ -0,0 +1,378 @@
++/*
++ * winevexa.drv - keyboard, mouse, cursor and clipboard
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++#include "vexadrv.h"
++#include "pixels.h"
++#include "winternl.h"
++
++/***********************************************************************
++ *  Input. Without a window: Windows finds the one under the cursor or with the focus.
++ */
++
++static void send_mouse( UINT flags, int x, int y, DWORD event, DWORD data )
++{
++    INPUT input = {.type = INPUT_MOUSE};
++
++    input.mi.dx = x;
++    input.mi.dy = y;
++    input.mi.dwFlags = event;
++    input.mi.mouseData = data;
++    NtUserSendHardwareInput( 0, flags, &input, 0 );
++}
++
++static void send_key( WORD scan, DWORD flags, BOOL down )
++{
++    INPUT input = {.type = INPUT_KEYBOARD};
++
++    input.ki.wScan = scan;
++    input.ki.dwFlags = flags | (down ? 0 : KEYEVENTF_KEYUP);
++    NtUserSendHardwareInput( 0, 0, &input, 0 );
++}
++
++void handle_input( const struct vexa_wire *record )
++{
++    static const struct { DWORD event, data; } buttons[] =
++    {
++        {0}, {MOUSEEVENTF_LEFTDOWN}, {MOUSEEVENTF_MIDDLEDOWN}, {MOUSEEVENTF_RIGHTDOWN},
++        {MOUSEEVENTF_XDOWN, XBUTTON1}, {MOUSEEVENTF_XDOWN, XBUTTON2},
++    };
++    UINT scan;
++
++    switch (record->type)
++    {
++    case VEXA_MOTION:
++        if (record->motion.relative)
++        {
++            send_mouse( 0, record->motion.dx, record->motion.dy, MOUSEEVENTF_MOVE, 0 );
++            break;
++        }
++        /* raw input counts how far the mouse went, even where the cursor cannot follow */
++        if (record->motion.dx || record->motion.dy)
++            send_mouse( SEND_HWMSG_NO_MSG, record->motion.dx, record->motion.dy, MOUSEEVENTF_MOVE, 0 );
++        send_mouse( SEND_HWMSG_NO_RAW, record->motion.x, record->motion.y, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, 0 );
++        break;
++    case VEXA_BUTTON:
++        if (record->button.button < 1 || record->button.button >= ARRAY_SIZE(buttons)) break;
++        /* every ...UP flag follows its ...DOWN flag */
++        send_mouse( 0, 0, 0, buttons[record->button.button].event << !record->button.down, buttons[record->button.button].data );
++        break;
++    case VEXA_WHEEL:
++        send_mouse( 0, 0, 0, record->wheel.horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL, record->wheel.delta );
++        break;
++    case VEXA_KEY:
++        scan = record->key.scan;
++        send_key( scan & 0x300 ? scan + 0xdf00 : scan, KEYEVENTF_SCANCODE | (scan & 0x300 ? KEYEVENTF_EXTENDEDKEY : 0), record->key.down );
++        break;
++    case VEXA_TEXT:
++        send_key( record->id, KEYEVENTF_UNICODE, TRUE );
++        send_key( record->id, KEYEVENTF_UNICODE, FALSE );
++        break;
++    }
++}
++
++/***********************************************************************
++ *  Cursor. The app keeps the pictures, and moves the cursor without asking.
++ */
++
++struct cursor
++{
++    struct list entry;
++    HCURSOR handle;
++    UINT64 id; /* 0: has no visible pixel, which is how some games hide the cursor */
++};
++
++static struct list cursors = LIST_INIT( cursors );
++static pthread_mutex_t cursor_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++static UINT *get_color_pixels( HBITMAP color, HBITMAP mask, int width, int height )
++{
++    char buffer[FIELD_OFFSET(BITMAPINFO, bmiColors[256])] = {0};
++    BITMAPINFO *info = (BITMAPINFO *)buffer;
++    int i, x, y, stride = (width + 31) / 32 * 4, count = width * height;
++    HDC hdc = NtGdiCreateCompatibleDC( 0 );
++    UINT *pixels = malloc( count * 4 );
++    BYTE *bits = malloc( stride * height );
++    BOOL ok, has_alpha = FALSE;
++
++    info->bmiHeader.biSize = sizeof(info->bmiHeader);
++    info->bmiHeader.biWidth = width;
++    info->bmiHeader.biHeight = -height;
++    info->bmiHeader.biPlanes = 1;
++    info->bmiHeader.biBitCount = 32;
++    info->bmiHeader.biSizeImage = count * 4;
++    ok = pixels && bits && NtGdiGetDIBitsInternal( hdc, color, 0, height, pixels, info, DIB_RGB_COLORS, 0, 0 );
++    for (i = 0; ok && i < count && !has_alpha; i++) has_alpha = pixels[i] >> 24;
++    if (ok && !has_alpha)
++    {
++        info->bmiHeader.biBitCount = 1;
++        info->bmiHeader.biSizeImage = stride * height;
++        if ((ok = NtGdiGetDIBitsInternal( hdc, mask, 0, height, bits, info, DIB_RGB_COLORS, 0, 0 )))
++            for (y = 0; y < height; y++) for (x = 0; x < width; x++)
++                if (!(bits[y * stride + x / 8] & 0x80 >> (x % 8))) pixels[y * width + x] |= 0xff000000;
++    }
++    for (i = 0; ok && i < count; i++)
++        pixels[i] = vexa_scale_pixel( vexa_swizzle( pixels[i] | 0xff000000 ), pixels[i] >> 24 );
++    NtGdiDeleteObjectApp( hdc );
++    free( bits );
++    if (ok) return pixels;
++    free( pixels );
++    return NULL;
++}
++
++/* the upper half of the mask says where the screen shines through, the lower half what is white */
++static UINT *get_mono_pixels( HBITMAP mask, int width, int height )
++{
++    int x, y, stride = ((width + 15) >> 3) & ~1;
++    UINT *pixels = malloc( width * height * 4 );
++    BYTE *bits = malloc( stride * height * 2 );
++
++    if (pixels && bits && NtGdiGetBitmapBits( mask, stride * height * 2, bits ))
++    {
++        for (y = 0; y < height; y++) for (x = 0; x < width; x++)
++        {
++            BOOL and = bits[y * stride + x / 8] & 0x80 >> (x % 8), xor = bits[(y + height) * stride + x / 8] & 0x80 >> (x % 8);
++            /* there is no way to invert the screen; black has to do */
++            pixels[y * width + x] = xor && !and ? 0xffffffff : xor || !and ? 0xff000000 : 0;
++        }
++        free( bits );
++        return pixels;
++    }
++    free( bits );
++    free( pixels );
++    return NULL;
++}
++
++static UINT64 send_cursor_image( HCURSOR handle )
++{
++    struct vexa_wire record = vexa_wire_make( VEXA_CURSOR_IMAGE, new_id() );
++    UNICODE_STRING module = {0}, res_name = {0};
++    int width, height, i, count;
++    UINT *pixels = NULL;
++    ICONINFO info;
++    BITMAP bitmap;
++    BOOL visible = FALSE;
++
++    if (!NtUserGetIconInfo( handle, &info, &module, &res_name, NULL, 0 )) return 0;
++    if (NtGdiExtGetObjectW( info.hbmColor ? info.hbmColor : info.hbmMask, sizeof(bitmap), &bitmap ))
++    {
++        width = bitmap.bmWidth;
++        height = info.hbmColor ? bitmap.bmHeight : bitmap.bmHeight / 2;
++        if (width > 0 && height > 0 && width <= 512 && height <= 512)
++            pixels = info.hbmColor ? get_color_pixels( info.hbmColor, info.hbmMask, width, height ) : get_mono_pixels( info.hbmMask, width, height );
++    }
++    if (pixels)
++    {
++        for (i = 0, count = width * height; i < count && !visible; i++) visible = pixels[i] >> 24;
++        record.image.width = width;
++        record.image.height = height;
++        record.image.hot_x = info.xHotspot;
++        record.image.hot_y = info.yHotspot;
++        if (visible) send_to_app( &record, pixels, count * 4 );
++        free( pixels );
++    }
++    if (info.hbmColor) NtGdiDeleteObjectApp( info.hbmColor );
++    if (info.hbmMask) NtGdiDeleteObjectApp( info.hbmMask );
++    return visible ? record.id : 0;
++}
++
++void VEXA_SetCursor( HWND hwnd, HCURSOR handle )
++{
++    struct vexa_wire record = vexa_wire_make( VEXA_CURSOR, 0 );
++    struct cursor *cursor;
++    POINT pos = {0};
++
++    if (handle)
++    {
++        pthread_mutex_lock( &cursor_mutex );
++        LIST_FOR_EACH_ENTRY( cursor, &cursors, struct cursor, entry ) if (cursor->handle == handle) break;
++        if (&cursor->entry == &cursors && (cursor = malloc( sizeof(*cursor) )))
++        {
++            cursor->handle = handle;
++            cursor->id = send_cursor_image( handle );
++            list_add_head( &cursors, &cursor->entry );
++        }
++        if (cursor) record.id = cursor->id;
++        pthread_mutex_unlock( &cursor_mutex );
++    }
++    NtUserGetCursorPos( &pos );
++    record.cursor.x = pos.x;
++    record.cursor.y = pos.y;
++    send_to_app( &record, NULL, 0 );
++}
++
++void VEXA_DestroyCursorIcon( HCURSOR handle )
++{
++    struct vexa_wire record = vexa_wire_make( VEXA_CURSOR_GONE, 0 );
++    struct cursor *cursor;
++
++    pthread_mutex_lock( &cursor_mutex );
++    LIST_FOR_EACH_ENTRY( cursor, &cursors, struct cursor, entry )
++    {
++        if (cursor->handle != handle) continue;
++        record.id = cursor->id;
++        list_remove( &cursor->entry );
++        free( cursor );
++        break;
++    }
++    pthread_mutex_unlock( &cursor_mutex );
++    if (record.id) send_to_app( &record, NULL, 0 );
++}
++
++BOOL VEXA_SetCursorPos( INT x, INT y )
++{
++    struct vexa_wire record = vexa_wire_make( VEXA_CURSOR_POSITION, 0 );
++
++    record.cursor.x = x;
++    record.cursor.y = y;
++    send_to_app( &record, NULL, 0 );
++    return TRUE;
++}
++
++BOOL VEXA_ClipCursor( const RECT *clip, BOOL reset )
++{
++    struct vexa_wire record = vexa_wire_make( VEXA_CLIP, 0 );
++
++    if (clip)
++    {
++        record.clip.left = clip->left;
++        record.clip.top = clip->top;
++        record.clip.right = clip->right;
++        record.clip.bottom = clip->bottom;
++        record.clip.active = 1;
++    }
++    send_to_app( &record, NULL, 0 );
++    return TRUE;
++}
++
++/***********************************************************************
++ *  Clipboard. Only text, through the window the desktop process has for this.
++ */
++
++static HWND clipboard_hwnd;
++static pthread_mutex_t clipboard_mutex = PTHREAD_MUTEX_INITIALIZER;
++static char *phone_text; /* what the app sent, until the window's thread takes it */
++static UINT phone_text_size;
++
++/* takes over the text; called from the thread that reads events */
++void import_clipboard( char *text, UINT size )
++{
++    pthread_mutex_lock( &clipboard_mutex );
++    free( phone_text );
++    phone_text = text;
++    phone_text_size = size;
++    pthread_mutex_unlock( &clipboard_mutex );
++    if (clipboard_hwnd) NtUserPostMessage( clipboard_hwnd, WM_USER, 0, 0 );
++}
++
++static void put_phone_text(void)
++{
++    struct set_clipboard_params params = {0};
++    WCHAR *wide = NULL, *windows = NULL;
++    DWORD size, i, count, length = 0;
++    char *text;
++
++    pthread_mutex_lock( &clipboard_mutex );
++    text = phone_text;
++    size = phone_text_size;
++    phone_text = NULL;
++    pthread_mutex_unlock( &clipboard_mutex );
++    if (!text) return;
++
++    /* at most one unit for a byte, two for a line break */
++    if ((wide = malloc( size * sizeof(WCHAR) )) && (windows = malloc( (size * 2 + 1) * sizeof(WCHAR) )) &&
++        !RtlUTF8ToUnicodeN( wide, size * sizeof(WCHAR), &count, text, size ))
++    {
++        count /= sizeof(WCHAR);
++        for (i = 0; i < count; i++)
++        {
++            if (wide[i] == '\n' && (!i || wide[i - 1] != '\r')) windows[length++] = '\r';
++            windows[length++] = wide[i];
++        }
++        windows[length++] = 0;
++        params.data = windows;
++        params.size = length * sizeof(WCHAR);
++        if (NtUserOpenClipboard( clipboard_hwnd, 0 ))
++        {
++            NtUserEmptyClipboard();
++            NtUserSetClipboardData( CF_UNICODETEXT, 0, &params );
++            NtUserCloseClipboard();
++        }
++    }
++    free( windows );
++    free( wide );
++    free( text );
++}
++
++static void send_windows_text(void)
++{
++    struct get_clipboard_params params = {.data_only = TRUE, .size = 4096};
++    struct vexa_wire record = vexa_wire_make( VEXA_CLIPBOARD, 0 );
++    DWORD size, i, count, length = 0;
++    BOOL found = FALSE;
++    WCHAR *wide;
++    char *text;
++
++    if (!NtUserOpenClipboard( clipboard_hwnd, 0 )) return;
++    while ((params.data = malloc( params.size )))
++    {
++        if ((found = !!NtUserGetClipboardData( CF_UNICODETEXT, &params )) || !params.data_size) break;
++        free( params.data );
++        params.size = params.data_size;
++        params.data_size = 0;
++    }
++    NtUserCloseClipboard();
++
++    if (found && (text = malloc( params.size / sizeof(WCHAR) * 3 + 1 )))
++    {
++        wide = params.data;
++        count = params.size / sizeof(WCHAR);
++        for (i = 0; i < count && wide[i]; i++)
++            if (wide[i] != '\r' || i + 1 == count || wide[i + 1] != '\n') wide[length++] = wide[i];
++        if (!RtlUnicodeToUTF8N( text, params.size / sizeof(WCHAR) * 3, &size, wide, length * sizeof(WCHAR) ) &&
++            size && size <= VEXA_WIRE_MAX_PAYLOAD)
++            send_to_app( &record, text, size );
++        free( text );
++    }
++    free( params.data );
++}
++
++LRESULT VEXA_ClipboardWindowProc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    struct vexa_wire record = vexa_wire_make( VEXA_CLIPBOARD_OWNER, 0 );
++
++    switch (msg)
++    {
++    case WM_NCCREATE:
++        clipboard_hwnd = hwnd;
++        NtUserAddClipboardFormatListener( hwnd );
++        send_to_app( &record, NULL, 0 );
++        return TRUE;
++    case WM_CLIPBOARDUPDATE:
++        if (NtUserGetClipboardOwner() != hwnd) send_windows_text();
++        return 0;
++    case WM_USER:
++        put_phone_text();
++        return 0;
++    }
++    return NtUserMessageCall( hwnd, msg, wparam, lparam, NULL, NtUserDefWindowProc, FALSE );
++}
+diff --git a/dlls/winevexa.drv/main.c b/dlls/winevexa.drv/main.c
+new file mode 100644
+index 0000000..ad489bc
+--- /dev/null
++++ b/dlls/winevexa.drv/main.c
+@@ -0,0 +1,138 @@
++/*
++ * winevexa.drv - connection to the app
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++#include "vexadrv.h"
++#include "winternl.h"
++#include "wine/unixlib.h"
++#include "unixlib.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(vexadrv);
++
++const char *app_socket;
++static int app = -1;
++static LONG app_gone;
++static pthread_mutex_t send_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++static const struct user_driver_funcs vexadrv_funcs =
++{
++    .pChangeDisplaySettings = VEXA_ChangeDisplaySettings,
++    .pClipCursor = VEXA_ClipCursor,
++    .pClipboardWindowProc = VEXA_ClipboardWindowProc,
++    .pCreateWindowSurface = VEXA_CreateWindowSurface,
++    .pDestroyCursorIcon = VEXA_DestroyCursorIcon,
++    .pDestroyWindow = VEXA_DestroyWindow,
++    .pHasWindowManager = VEXA_HasWindowManager,
++    .pOpenGLInit = VEXA_OpenGLInit,
++    .pSetCursor = VEXA_SetCursor,
++    .pSetCursorPos = VEXA_SetCursorPos,
++    .pSetParent = VEXA_SetParent,
++    .pUpdateDisplayDevices = VEXA_UpdateDisplayDevices,
++    .pVulkanInit = VEXA_VulkanInit,
++    .pWindowPosChanged = VEXA_WindowPosChanged,
++    .pWindowPosChanging = VEXA_WindowPosChanging,
++};
++
++BOOL send_to_app( struct vexa_wire *record, const void *payload, UINT size )
++{
++    BOOL ret;
++
++    if (ReadNoFence( &app_gone )) return FALSE;
++    pthread_mutex_lock( &send_mutex );
++    /* after a failure part of a record may be on its way, so nothing can follow */
++    if (!(ret = !ReadNoFence( &app_gone ) && vexa_wire_send( app, record, payload, size )) && !InterlockedExchange( &app_gone, 1 ))
++    {
++        ERR( "lost the app, errno %d\n", errno );
++        shutdown( app, SHUT_RDWR );
++    }
++    pthread_mutex_unlock( &send_mutex );
++    return ret;
++}
++
++/* unique among all processes of the session */
++UINT64 new_id(void)
++{
++    static LONG count;
++    return (UINT64)getpid() << 32 | (UINT)InterlockedIncrement( &count );
++}
++
++static NTSTATUS vexadrv_unix_init( void *arg )
++{
++    struct vexa_wire record;
++
++    app_socket = getenv( "VEXA_DRIVER_SOCKET" );
++    if ((app = vexa_wire_connect( app_socket, VEXA_ROLE_CONTROL, 0 )) < 0)
++    {
++        ERR( "the app doesn't listen on %s, errno %d\n", debugstr_a(app_socket), errno );
++        return STATUS_UNSUCCESSFUL;
++    }
++    if (!vexa_wire_wait( app, 3000 ) || !vexa_wire_receive( app, &record ) || record.type != VEXA_MODE)
++    {
++        ERR( "the app doesn't answer\n" );
++        close( app );
++        return STATUS_UNSUCCESSFUL;
++    }
++    set_current_mode( &record );
++    __wine_set_user_driver( &vexadrv_funcs, WINE_GDI_DRIVER_VERSION );
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS vexadrv_unix_read_events( void *arg )
++{
++    struct vexa_wire record;
++    char *payload;
++
++    while (vexa_wire_receive( app, &record ))
++    {
++        if (record.payload)
++        {
++            BOOL ok = (payload = malloc( record.payload )) && vexa_wire_read( app, payload, record.payload );
++            if (ok && record.type == VEXA_CLIPBOARD) import_clipboard( payload, record.payload );
++            else free( payload );
++            if (!ok) break;
++        }
++        else if (record.type == VEXA_MODE) set_current_mode( &record );
++        else handle_input( &record );
++    }
++    /* the descriptor stays open: other threads may be about to send */
++    InterlockedExchange( &app_gone, 1 );
++    return STATUS_SUCCESS;
++}
++
++const unixlib_entry_t __wine_unix_call_funcs[] =
++{
++    vexadrv_unix_init,
++    vexadrv_unix_read_events,
++};
++C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == vexadrv_unix_func_count );
++
++#ifdef _WIN64
++/* neither has parameters */
++const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
++{
++    vexadrv_unix_init,
++    vexadrv_unix_read_events,
++};
++C_ASSERT( ARRAYSIZE(__wine_unix_call_wow64_funcs) == vexadrv_unix_func_count );
++#endif
+diff --git a/dlls/winevexa.drv/modes.h b/dlls/winevexa.drv/modes.h
+new file mode 100644
+index 0000000..cd0f029
+--- /dev/null
++++ b/dlls/winevexa.drv/modes.h
+@@ -0,0 +1,26 @@
++// The display modes Windows programs can choose from. Plain C, shared like protocol.h.
++#pragma once
++#include "protocol.h"
++
++struct vexa_mode { int width, height, rate; };
++#define VEXA_MAX_MODES 32
++
++// Ordinary PC sizes at 60 Hz and at the panel's rate. The phone scales whichever is chosen to its
++// screen, so the list need not fit the panel. The current mode is always in it. Returns the count.
++static inline int vexa_mode_list(struct vexa_mode current, int panel_rate, struct vexa_mode out[VEXA_MAX_MODES]) {
++    static const short sizes[][2] = {{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {1280, 800}, {1280, 1024}, {1366, 768},
++                                     {1600, 900}, {1600, 720}, {1920, 1080}, {2400, 1080}, {2560, 1440}};
++    int count = 0, known = 0;
++    unsigned i, r;
++    for (i = 0; i < sizeof sizes / sizeof *sizes; ++i)
++        for (r = 0; r < (panel_rate > 60 ? 2u : 1u); ++r) {
++            struct vexa_mode mode;
++            mode.width = sizes[i][0];
++            mode.height = sizes[i][1];
++            mode.rate = r ? panel_rate : 60;
++            known |= mode.width == current.width && mode.height == current.height && mode.rate == current.rate;
++            out[count++] = mode;
++        }
++    if (!known) out[count++] = current;
++    return count;
++}
+diff --git a/dlls/winevexa.drv/pixel_stream.h b/dlls/winevexa.drv/pixel_stream.h
+new file mode 100644
+index 0000000..17e0090
+--- /dev/null
++++ b/dlls/winevexa.drv/pixel_stream.h
+@@ -0,0 +1,81 @@
++// The sending end of one surface's pixels: hands buffers to the app once, then presents them by number.
++// Plain C, shared like protocol.h. Not thread-safe.
++#pragma once
++#include "wire_io.h"
++
++#include <android/hardware_buffer.h>
++
++struct vexa_stream {
++    int fd; // -1: the app is gone; presenting fails from then on
++    struct {
++        uint32_t serial;
++        int shown; // the app may still read it
++    } buffers[VEXA_WIRE_MAX_BUFFERS];
++    uint32_t serial;
++};
++
++static inline void vexa_stream_close(struct vexa_stream *s) {
++    if (s->fd >= 0) close(s->fd);
++    s->fd = -1;
++}
++
++static inline int vexa_stream_open(struct vexa_stream *s, const char *path, int role, uint64_t id) {
++    memset(s, 0, sizeof *s);
++    s->fd = vexa_wire_connect(path, role, id);
++    if (s->fd >= 0) vexa_wire_limit(s->fd, SO_RCVTIMEO, 1000);
++    return s->fd >= 0;
++}
++
++static inline void vexa_stream_take(struct vexa_stream *s, const struct vexa_wire *m) {
++    const uint32_t index = m->buffer.index;
++    if (m->type == VEXA_RELEASE && s->buffers[index].serial == m->serial) s->buffers[index].shown = 0;
++}
++
++// Takes in what was released, waiting at most `milliseconds` for the first. False when the app is gone.
++static inline int vexa_stream_poll(struct vexa_stream *s, int milliseconds) {
++    struct vexa_wire m;
++    if (s->fd < 0) return 0;
++    while (vexa_wire_wait(s->fd, milliseconds)) {
++        if (!vexa_wire_receive(s->fd, &m)) {
++            vexa_stream_close(s);
++            return 0;
++        }
++        vexa_stream_take(s, &m);
++        milliseconds = 0;
++    }
++    return 1;
++}
++
++// `width` and `height` are the picture's, before it was turned.
++static inline int vexa_stream_add(struct vexa_stream *s, uint32_t index, const AHardwareBuffer *buffer, int width, int height, uint32_t flags) {
++    struct vexa_wire m = vexa_wire_make(VEXA_BUFFER, 0);
++    m.buffer.index = index;
++    m.buffer.flags = flags;
++    m.buffer.width = width;
++    m.buffer.height = height;
++    if (s->fd < 0) return 0;
++    if (vexa_wire_send(s->fd, &m, NULL, 0) && !AHardwareBuffer_sendHandleToUnixSocket(buffer, s->fd))
++        while (vexa_wire_receive(s->fd, &m)) {
++            if (m.type == VEXA_READY) return 1;
++            vexa_stream_take(s, &m);
++        }
++    vexa_stream_close(s);
++    return 0;
++}
++
++static inline int vexa_stream_present(struct vexa_stream *s, uint32_t index, int width, int height, uint32_t flags) {
++    struct vexa_wire m = vexa_wire_make(VEXA_PRESENT, 0);
++    if (s->fd < 0) return 0;
++    m.buffer.index = index;
++    m.buffer.flags = flags;
++    m.buffer.width = width;
++    m.buffer.height = height;
++    m.serial = ++s->serial;
++    if (!vexa_wire_send(s->fd, &m, NULL, 0)) {
++        vexa_stream_close(s);
++        return 0;
++    }
++    s->buffers[index].serial = m.serial;
++    s->buffers[index].shown = 1;
++    return 1;
++}
+diff --git a/dlls/winevexa.drv/pixels.h b/dlls/winevexa.drv/pixels.h
+new file mode 100644
+index 0000000..31efa0d
+--- /dev/null
++++ b/dlls/winevexa.drv/pixels.h
+@@ -0,0 +1,45 @@
++// Window contents from GDI's BGRX into the RGBA Android can compose. Plain C, shared like protocol.h.
++#pragma once
++#include <stdint.h>
++
++#define VEXA_NO_KEY 0xffffffffu
++
++struct vexa_blend {
++    uint32_t alpha_mask; // not 0: the source has premultiplied alpha
++    uint32_t alpha;      // 0 to 255 for the whole window
++    uint32_t key;        // a color (0x00RRGGBB) that is not there, or VEXA_NO_KEY
++};
++
++static inline int vexa_blend_opaque(const struct vexa_blend *b) { return !b->alpha_mask && b->alpha == 255 && b->key == VEXA_NO_KEY; }
++
++static inline uint32_t vexa_swizzle(uint32_t bgra) { return (bgra & 0xff00ff00u) | (bgra >> 16 & 0xffu) | (bgra & 0xffu) << 16; }
++
++static inline uint32_t vexa_scale_pixel(uint32_t pixel, uint32_t alpha) {
++    const uint32_t even = (pixel & 0x00ff00ffu) * alpha + 0x00800080u, odd = (pixel >> 8 & 0x00ff00ffu) * alpha + 0x00800080u;
++    return ((even + (even >> 8 & 0x00ff00ffu)) >> 8 & 0x00ff00ffu) | ((odd + (odd >> 8 & 0x00ff00ffu)) & 0xff00ff00u);
++}
++
++static inline uint32_t vexa_blend_pixel(uint32_t bgrx, const struct vexa_blend *b) {
++    if (b->key != VEXA_NO_KEY && (bgrx & 0xffffffu) == b->key) return 0;
++    if (!b->alpha_mask) bgrx |= 0xff000000u;
++    bgrx = vexa_swizzle(bgrx);
++    return b->alpha == 255 ? bgrx : vexa_scale_pixel(bgrx, b->alpha);
++}
++
++// Converts one rectangle; the strides are in pixels. `shape` is null or a 1 bit per pixel mask, most
++// significant bit first, of `shape_stride` bytes a row.
++static inline void vexa_convert(uint32_t *to, int to_stride, const uint32_t *from, int from_stride, int left, int top, int right, int bottom,
++                                const struct vexa_blend *blend, const uint8_t *shape, int shape_stride) {
++    const int opaque = vexa_blend_opaque(blend);
++    int x, y;
++    for (y = top; y < bottom; ++y) {
++        uint32_t *out = to + (intptr_t)y * to_stride;
++        const uint32_t *in = from + (intptr_t)y * from_stride;
++        if (opaque) for (x = left; x < right; ++x) out[x] = vexa_swizzle(in[x]) | 0xff000000u;
++        else for (x = left; x < right; ++x) out[x] = vexa_blend_pixel(in[x], blend);
++        if (shape) {
++            const uint8_t *row = shape + (intptr_t)y * shape_stride;
++            for (x = left; x < right; ++x) if (!(row[x >> 3] & 0x80 >> (x & 7))) out[x] = 0;
++        }
++    }
++}
+diff --git a/dlls/winevexa.drv/protocol.h b/dlls/winevexa.drv/protocol.h
+new file mode 100644
+index 0000000..73c0550
+--- /dev/null
++++ b/dlls/winevexa.drv/protocol.h
+@@ -0,0 +1,111 @@
++// What winevexa.drv, the Vulkan library and the app say to each other, over local stream sockets.
++//
++// A Wine process has one control connection: windows, cursor, modes and clipboard go to the app, input
++// comes back. Pixels have a connection for every surface, because receiving an AHardwareBuffer may
++// swallow whatever was sent right behind it: after Buffer the sender waits for Ready.
++//
++// Everything is a fixed-size record; only the types that say so are followed by `payload` bytes.
++// Plain C: Wine builds a copy of this file (dlls/winevexa.drv), which has to stay identical.
++#pragma once
++#include <stdint.h>
++
++#define VEXA_WIRE_MAGIC 0x31445756u // "VWD1"; counts up when a record changes its meaning
++#define VEXA_WIRE_MAX_PAYLOAD (1u << 20)
++#define VEXA_WIRE_MAX_BUFFERS 8
++#define VEXA_WIRE_MAX_SIZE 16384 // of a buffer or a mode, in pixels
++
++enum vexa_wire_type {
++    // Either way
++    VEXA_HELLO = 1, // `id`: what the connection is for, see enum vexa_wire_role; the app answers Hello with the mode
++    VEXA_MODE,      // size and refresh rate of the Windows screen; the app tells every process about a change
++    VEXA_CLIPBOARD, // payload: UTF-8 text
++
++    // To the app, control
++    VEXA_WINDOW = 16,     // `id`: window handle; place on the screen and visibility of a top-level window
++    VEXA_WINDOW_GONE,     // `id`: window handle
++    VEXA_ORDER,           // payload: 32-bit handles from top to bottom; `id`: when it was true, CLOCK_MONOTONIC
++    VEXA_SURFACE,         // `id`: surface; a game's picture inside a window, relative to the window
++    VEXA_SURFACE_GONE,    // `id`: surface
++    VEXA_CURSOR_IMAGE,    // `id`: cursor; payload: premultiplied RGBA pixels
++    VEXA_CURSOR_GONE,     // `id`: cursor
++    VEXA_CURSOR,          // `id`: cursor to show, 0 for none; x and y say where Windows has it
++    VEXA_CURSOR_POSITION, // the game moved it
++    VEXA_CLIP,            // keep the cursor inside, or not
++    VEXA_CLIPBOARD_OWNER, // this process wants the phone's clipboard text
++
++    // To the app, pixels
++    VEXA_BUFFER = 32, // an AHardwareBuffer's handle follows, then the app replies Ready
++    VEXA_PRESENT,     // show the buffer `buffer.index`
++
++    // To Wine, control
++    VEXA_MOTION = 48,
++    VEXA_BUTTON,
++    VEXA_WHEEL,
++    VEXA_KEY,
++    VEXA_TEXT, // `id`: one UTF-16 unit that no key produces
++
++    // To Wine, pixels
++    VEXA_READY = 64,
++    VEXA_RELEASE, // the buffer is no longer read, if it was not presented again since `serial`
++};
++
++enum vexa_wire_role { VEXA_ROLE_CONTROL = 1, VEXA_ROLE_WINDOW, VEXA_ROLE_SURFACE }; // what a Hello's id is
++
++enum vexa_wire_flags {
++    VEXA_VISIBLE = 1,
++    VEXA_OPAQUE = 2, // ignore the alpha channel
++    VEXA_TURNED = 4, // by a quarter, see x11/quarter_turn.h: the buffer is as wide as the picture is high
++};
++
++struct vexa_wire {
++    uint32_t magic;
++    uint32_t type;
++    uint64_t id;
++    union {
++        struct { int32_t role, pid; } hello;
++        struct { int32_t width, height, rate; } mode;                  // rate in Hz
++        struct { int32_t x, y, width, height; uint32_t flags; } window;
++        struct { int32_t x, y, width, height; uint32_t flags, window; } surface;
++        struct { int32_t width, height, hot_x, hot_y; } image;
++        struct { int32_t x, y; } cursor;
++        struct { int32_t left, top, right, bottom; uint32_t active; } clip;
++        struct { uint32_t index, flags; int32_t width, height; } buffer; // width and height: of the picture
++        struct { int32_t x, y, dx, dy; uint32_t relative; } motion;
++        struct { int32_t button; uint32_t down; } button;               // 1 left, 2 middle, 3 right, 4 and 5 the side ones
++        struct { int32_t delta; uint32_t horizontal; } wheel;           // 120 is one notch
++        struct { uint32_t scan, down; } key;                            // PC scan code, +0x100 with an E0 and +0x200 with an E1 prefix
++        int32_t raw[10];
++    };
++    uint32_t serial;
++    uint32_t payload;
++};
++#ifdef __cplusplus
++static_assert(sizeof(struct vexa_wire) == 64, "the record's size is part of the protocol");
++#else
++_Static_assert(sizeof(struct vexa_wire) == 64, "the record's size is part of the protocol");
++#endif
++
++static inline int vexa_wire_has_payload(uint32_t type) {
++    return type == VEXA_CLIPBOARD || type == VEXA_ORDER || type == VEXA_CURSOR_IMAGE;
++}
++
++static inline int vexa_wire_sane_size(int32_t width, int32_t height) {
++    return width > 0 && height > 0 && width <= VEXA_WIRE_MAX_SIZE && height <= VEXA_WIRE_MAX_SIZE;
++}
++
++// Whether a record that arrived can be used at all. Its handles and ids may still be unknown.
++static inline int vexa_wire_valid(const struct vexa_wire *m) {
++    if (m->magic != VEXA_WIRE_MAGIC || m->payload > VEXA_WIRE_MAX_PAYLOAD) return 0;
++    if (m->payload && !vexa_wire_has_payload(m->type)) return 0;
++    switch (m->type) {
++    case VEXA_MODE: return vexa_wire_sane_size(m->mode.width, m->mode.height) && m->mode.rate > 0;
++    case VEXA_ORDER: return m->payload % 4 == 0;
++    case VEXA_CURSOR_IMAGE:
++        return m->image.width > 0 && m->image.height > 0 && m->image.width <= 512 && m->image.height <= 512 &&
++               m->payload == 4u * (uint32_t)m->image.width * (uint32_t)m->image.height;
++    case VEXA_BUFFER: case VEXA_PRESENT:
++        return m->buffer.index < VEXA_WIRE_MAX_BUFFERS && vexa_wire_sane_size(m->buffer.width, m->buffer.height);
++    case VEXA_READY: case VEXA_RELEASE: return m->buffer.index < VEXA_WIRE_MAX_BUFFERS;
++    default: return 1;
++    }
++}
+diff --git a/dlls/winevexa.drv/unixlib.h b/dlls/winevexa.drv/unixlib.h
+new file mode 100644
+index 0000000..9000ca3
+--- /dev/null
++++ b/dlls/winevexa.drv/unixlib.h
+@@ -0,0 +1,29 @@
++/*
++ * winevexa.drv - what the Windows side calls
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifndef __WINE_VEXADRV_UNIXLIB_H
++#define __WINE_VEXADRV_UNIXLIB_H
++
++enum vexadrv_unix_func
++{
++    vexadrv_unix_func_init,
++    vexadrv_unix_func_read_events,
++    vexadrv_unix_func_count,
++};
++
++#endif /* __WINE_VEXADRV_UNIXLIB_H */
+diff --git a/dlls/winevexa.drv/version.rc b/dlls/winevexa.drv/version.rc
+new file mode 100644
+index 0000000..c235e6d
+--- /dev/null
++++ b/dlls/winevexa.drv/version.rc
+@@ -0,0 +1,22 @@
++/*
++ * winevexa.drv - display driver for the VEXA Android app
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#define WINE_FILEDESCRIPTION_STR "Wine VEXA driver"
++#define WINE_FILENAME_STR "winevexa.drv"
++
++#include "wine/wine_common_ver.rc"
+diff --git a/dlls/winevexa.drv/vexadrv.h b/dlls/winevexa.drv/vexadrv.h
+new file mode 100644
+index 0000000..fbab301
+--- /dev/null
++++ b/dlls/winevexa.drv/vexadrv.h
+@@ -0,0 +1,76 @@
++/*
++ * winevexa.drv - definitions of the Unix side
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifndef __WINE_VEXADRV_H
++#define __WINE_VEXADRV_H
++
++#ifndef __WINE_CONFIG_H
++# error You must include config.h to use this header
++#endif
++
++#include <pthread.h>
++#include <stdarg.h>
++#include <stdlib.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "ntgdi.h"
++#include "ntuser.h"
++#include "wine/gdi_driver.h"
++#include "wine/list.h"
++
++#include "modes.h"
++#include "wire_io.h"
++
++/* main.c: the connection to the app. Everything sent after the app is gone is dropped. */
++extern const char *app_socket;
++extern BOOL send_to_app( struct vexa_wire *record, const void *payload, UINT size );
++extern UINT64 new_id(void);
++
++/* display.c */
++extern void set_current_mode( const struct vexa_wire *record );
++extern LONG VEXA_ChangeDisplaySettings( LPDEVMODEW displays, LPCWSTR primary_name, HWND hwnd, DWORD flags, LPVOID param );
++extern BOOL VEXA_HasWindowManager( const char *name );
++extern UINT VEXA_UpdateDisplayDevices( const struct gdi_device_manager *manager, void *param );
++
++/* input.c */
++extern void handle_input( const struct vexa_wire *record );
++extern void import_clipboard( char *text, UINT size );
++extern BOOL VEXA_ClipCursor( const RECT *clip, BOOL reset );
++extern LRESULT VEXA_ClipboardWindowProc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam );
++extern void VEXA_DestroyCursorIcon( HCURSOR handle );
++extern void VEXA_SetCursor( HWND hwnd, HCURSOR handle );
++extern BOOL VEXA_SetCursorPos( INT x, INT y );
++
++/* window.c */
++extern UINT64 client_surface_id( struct client_surface *client );
++extern struct client_surface *create_client_surface( HWND hwnd );
++extern BOOL VEXA_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *rect, struct window_surface **surface );
++extern void VEXA_DestroyWindow( HWND hwnd );
++extern void VEXA_SetParent( HWND hwnd, HWND parent, HWND old_parent );
++extern void VEXA_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,
++                                   const struct window_rects *rects, struct window_surface *surface );
++extern BOOL VEXA_WindowPosChanging( HWND hwnd, UINT swp_flags, BOOL shaped, const struct window_rects *rects );
++
++/* graphics.c */
++extern UINT VEXA_OpenGLInit( UINT version, const struct opengl_funcs *opengl_funcs, const struct opengl_driver_funcs **driver_funcs );
++extern UINT VEXA_VulkanInit( UINT version, void *vulkan_handle, const struct vulkan_driver_funcs **driver_funcs );
++
++#endif /* __WINE_VEXADRV_H */
+diff --git a/dlls/winevexa.drv/window.c b/dlls/winevexa.drv/window.c
+new file mode 100644
+index 0000000..632fb4d
+--- /dev/null
++++ b/dlls/winevexa.drv/window.c
+@@ -0,0 +1,364 @@
++/*
++ * winevexa.drv - windows, their GDI contents and the surfaces games draw on
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++
++#include <time.h>
++
++#include "vexadrv.h"
++#include "pixel_stream.h"
++#include "pixels.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(vexadrv);
++
++/***********************************************************************
++ *  Top-level windows. Wine moves, resizes, activates and stacks them itself, like in a virtual
++ *  desktop; the app only puts their pictures where they are.
++ */
++
++static BOOL is_toplevel( HWND hwnd )
++{
++    HWND parent = NtUserGetAncestor( hwnd, GA_PARENT );
++    return parent && parent == NtUserGetDesktopWindow();
++}
++
++/* The whole order each time: the neighbours may belong to processes that report at the same moment. */
++static void send_order(void)
++{
++    struct vexa_wire record = vexa_wire_make( VEXA_ORDER, 0 );
++    struct timespec now;
++    ULONG count = 128, i, visible = 0;
++    NTSTATUS status;
++    HWND *list;
++    UINT *handles;
++
++    clock_gettime( CLOCK_MONOTONIC, &now );
++    record.id = now.tv_sec * (UINT64)1000000000 + now.tv_nsec;
++    for (;;)
++    {
++        if (!(list = malloc( count * sizeof(*list) ))) return;
++        if (!(status = NtUserBuildHwndList( 0, 0, FALSE, FALSE, 0, count, list, &count ))) break;
++        free( list );
++        if (status != STATUS_BUFFER_TOO_SMALL) return;
++    }
++    if ((handles = malloc( count * sizeof(*handles) )))
++    {
++        for (i = 0; i < count; i++)
++            if (list[i] && list[i] != HWND_BOTTOM && NtUserGetWindowLongW( list[i], GWL_STYLE ) & WS_VISIBLE)
++                handles[visible++] = HandleToUlong( list[i] );
++        send_to_app( &record, handles, visible * sizeof(*handles) );
++        free( handles );
++    }
++    free( list );
++}
++
++static void send_window_gone( HWND hwnd )
++{
++    struct vexa_wire record = vexa_wire_make( VEXA_WINDOW_GONE, HandleToUlong( hwnd ) );
++    send_to_app( &record, NULL, 0 );
++}
++
++void VEXA_DestroyWindow( HWND hwnd )
++{
++    send_window_gone( hwnd );
++}
++
++void VEXA_SetParent( HWND hwnd, HWND parent, HWND old_parent )
++{
++    if (old_parent == NtUserGetDesktopWindow() && parent != old_parent) send_window_gone( hwnd );
++}
++
++BOOL VEXA_WindowPosChanging( HWND hwnd, UINT swp_flags, BOOL shaped, const struct window_rects *rects )
++{
++    return TRUE; /* wants a surface */
++}
++
++void VEXA_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,
++                            const struct window_rects *rects, struct window_surface *surface )
++{
++    struct vexa_wire record = vexa_wire_make( VEXA_WINDOW, HandleToUlong( hwnd ) );
++    DWORD style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
++
++    if (!is_toplevel( hwnd )) return;
++    TRACE( "%p %s flags %#x surface %p\n", hwnd, debugstr_window_rects( rects ), swp_flags, surface );
++
++    record.window.x = rects->visible.left;
++    record.window.y = rects->visible.top;
++    record.window.width = rects->visible.right - rects->visible.left;
++    record.window.height = rects->visible.bottom - rects->visible.top;
++    if (style & WS_VISIBLE && !(style & WS_MINIMIZE)) record.window.flags |= VEXA_VISIBLE;
++    send_to_app( &record, NULL, 0 );
++    if (style & WS_VISIBLE && (!(swp_flags & SWP_NOZORDER) || swp_flags & SWP_SHOWWINDOW)) send_order();
++}
++
++/***********************************************************************
++ *  GDI contents. win32u draws into a bitmap; flushing copies what changed into a shared buffer.
++ */
++
++#define MAX_BUFFERS 3
++
++struct vexa_window_surface
++{
++    struct window_surface header;
++    struct vexa_stream stream; /* opened by the first flush */
++    BOOL opened;
++    int count, stride;
++    struct
++    {
++        AHardwareBuffer *buffer;
++        RECT stale; /* where it lacks the latest contents */
++    } buffers[MAX_BUFFERS];
++};
++
++static struct vexa_window_surface *impl_from_window_surface( struct window_surface *surface )
++{
++    return CONTAINING_RECORD( surface, struct vexa_window_surface, header );
++}
++
++static void add_rect( RECT *total, const RECT *rect )
++{
++    if (IsRectEmpty( total )) *total = *rect;
++    else
++    {
++        total->left = min( total->left, rect->left );
++        total->top = min( total->top, rect->top );
++        total->right = max( total->right, rect->right );
++        total->bottom = max( total->bottom, rect->bottom );
++    }
++}
++
++static BOOL add_buffer( struct vexa_window_surface *surface, int width, int height )
++{
++    AHardwareBuffer_Desc desc =
++    {
++        .width = width, .height = height, .layers = 1, .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
++        .usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY,
++    };
++    AHardwareBuffer *buffer;
++
++    if (AHardwareBuffer_allocate( &desc, &buffer ))
++    {
++        ERR( "no memory for a window of %dx%d\n", width, height );
++        return FALSE;
++    }
++    AHardwareBuffer_describe( buffer, &desc );
++    surface->stride = desc.stride;
++    SetRect( &surface->buffers[surface->count].stale, 0, 0, width, height );
++    surface->buffers[surface->count].buffer = buffer;
++    surface->count++;
++    return vexa_stream_add( &surface->stream, surface->count - 1, buffer, width, height, 0 );
++}
++
++/* -1 if the app holds all of them for too long or is gone */
++static int get_free_buffer( struct vexa_window_surface *surface, int width, int height )
++{
++    int i, wait;
++
++    for (wait = 0; wait <= 200; wait += 200)
++    {
++        if (!vexa_stream_poll( &surface->stream, wait )) return -1;
++        for (i = 0; i < surface->count; i++) if (!surface->stream.buffers[i].shown) return i;
++        if (surface->count < MAX_BUFFERS) return add_buffer( surface, width, height ) ? surface->count - 1 : -1;
++    }
++    return -1;
++}
++
++static BOOL vexa_surface_flush( struct window_surface *window_surface, const RECT *rect, const RECT *dirty,
++                                const BITMAPINFO *color_info, const void *color_bits, BOOL shape_changed,
++                                const BITMAPINFO *shape_info, const void *shape_bits )
++{
++    struct vexa_window_surface *surface = impl_from_window_surface( window_surface );
++    int i, width = color_info->bmiHeader.biWidth, height = abs( color_info->bmiHeader.biHeight );
++    struct vexa_blend blend = {window_surface->alpha_mask, 255, VEXA_NO_KEY};
++    RECT changed = *dirty, whole = {0, 0, width, height}, *stale;
++    ARect locked;
++    void *bits;
++
++    if (!surface->opened)
++    {
++        surface->opened = TRUE;
++        vexa_stream_open( &surface->stream, app_socket, VEXA_ROLE_WINDOW, HandleToUlong( window_surface->hwnd ) );
++    }
++    if (shape_changed) changed = whole;
++    for (i = 0; i < surface->count; i++) add_rect( &surface->buffers[i].stale, &changed );
++    /* FALSE makes win32u try again later; without the app there is no use in that */
++    if ((i = get_free_buffer( surface, width, height )) < 0) return surface->stream.fd < 0;
++
++    stale = &surface->buffers[i].stale;
++    locked.left = stale->left = max( stale->left, 0 );
++    locked.top = stale->top = max( stale->top, 0 );
++    locked.right = stale->right = min( stale->right, width );
++    locked.bottom = stale->bottom = min( stale->bottom, height );
++    if (stale->left >= stale->right || stale->top >= stale->bottom)
++    {
++        SetRectEmpty( stale );
++        return TRUE;
++    }
++    if (AHardwareBuffer_lock( surface->buffers[i].buffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, &locked, &bits )) return FALSE;
++
++    if (window_surface->alpha_bits != -1) blend.alpha = window_surface->alpha_bits >> 24;
++    if (window_surface->color_key != CLR_INVALID) /* 0x00BBGGRR */
++        blend.key = vexa_swizzle( window_surface->color_key ) & 0xffffff;
++    vexa_convert( bits, surface->stride, color_bits, width, stale->left, stale->top, stale->right, stale->bottom, &blend,
++                  shape_bits, shape_bits ? shape_info->bmiHeader.biSizeImage / abs( shape_info->bmiHeader.biHeight ) : 0 );
++    AHardwareBuffer_unlock( surface->buffers[i].buffer, NULL );
++    SetRectEmpty( stale );
++
++    vexa_stream_present( &surface->stream, i, width, height, !shape_bits && vexa_blend_opaque( &blend ) ? VEXA_OPAQUE : 0 );
++    return TRUE;
++}
++
++static void vexa_surface_set_clip( struct window_surface *window_surface, const RECT *rects, UINT count )
++{
++}
++
++static void vexa_surface_destroy( struct window_surface *window_surface )
++{
++    struct vexa_window_surface *surface = impl_from_window_surface( window_surface );
++    int i;
++
++    /* the app keeps the last picture until the window has another one */
++    if (surface->opened) vexa_stream_close( &surface->stream );
++    for (i = 0; i < surface->count; i++) AHardwareBuffer_release( surface->buffers[i].buffer );
++}
++
++static const struct window_surface_funcs vexa_surface_funcs =
++{
++    .set_clip = vexa_surface_set_clip,
++    .flush = vexa_surface_flush,
++    .destroy = vexa_surface_destroy,
++};
++
++BOOL VEXA_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *rect, struct window_surface **surface )
++{
++    int width = rect->right - rect->left, height = rect->bottom - rect->top;
++    BITMAPINFO info = {{sizeof(info.bmiHeader)}};
++    struct window_surface *previous;
++
++    if ((previous = *surface) && previous->funcs == &vexa_surface_funcs) return TRUE;
++    if (!is_toplevel( hwnd ) || !vexa_wire_sane_size( width, height )) return TRUE; /* keep it in memory */
++
++    info.bmiHeader.biWidth = width;
++    info.bmiHeader.biHeight = -height;
++    info.bmiHeader.biPlanes = 1;
++    info.bmiHeader.biBitCount = 32;
++    info.bmiHeader.biSizeImage = width * height * 4;
++    info.bmiHeader.biCompression = BI_RGB;
++    if (previous) window_surface_release( previous );
++    *surface = window_surface_create( sizeof(struct vexa_window_surface), &vexa_surface_funcs, hwnd, rect, &info, 0 );
++    return TRUE;
++}
++
++/***********************************************************************
++ *  Client surfaces: what Vulkan and OpenGL draw on. Whoever makes the frames sends them to the app
++ *  under the surface's id; here it only learns where they belong. That works for windows of
++ *  other processes too.
++ */
++
++struct vexa_client_surface
++{
++    struct client_surface client;
++    UINT64 id;
++    struct vexa_wire sent;
++};
++
++static struct vexa_client_surface *impl_from_client_surface( struct client_surface *client )
++{
++    return CONTAINING_RECORD( client, struct vexa_client_surface, client );
++}
++
++static void send_client_surface( struct vexa_client_surface *surface, const struct vexa_wire *record )
++{
++    if (!memcmp( record, &surface->sent, sizeof(*record) )) return;
++    surface->sent = *record;
++    send_to_app( &surface->sent, NULL, 0 );
++}
++
++static void vexa_client_surface_update( struct client_surface *client )
++{
++    struct vexa_client_surface *surface = impl_from_client_surface( client );
++    HWND hwnd = client->hwnd, toplevel = NtUserGetAncestor( hwnd, GA_ROOT );
++    UINT dpi = NtUserGetWinMonitorDpi( hwnd, MDT_WINE_RAW_DPI );
++    struct vexa_wire record = vexa_wire_make( VEXA_SURFACE, surface->id );
++    RECT rect, window;
++
++    if (!toplevel) return;
++    if (NtUserGetPresentRect( hwnd, &rect, dpi )) OffsetRect( &rect, -rect.left, -rect.top ); /* the window is the whole screen */
++    else
++    {
++        if (!NtUserGetClientRect( hwnd, &rect, dpi ) || !NtUserGetWindowRect( toplevel, &window, dpi )) return;
++        NtUserMapWindowPoints( hwnd, 0, (POINT *)&rect, 2, dpi );
++        OffsetRect( &rect, -window.left, -window.top );
++    }
++    record.surface.x = rect.left;
++    record.surface.y = rect.top;
++    record.surface.width = rect.right - rect.left;
++    record.surface.height = rect.bottom - rect.top;
++    record.surface.flags = NtUserIsWindowVisible( hwnd ) ? VEXA_VISIBLE : 0;
++    record.surface.window = HandleToUlong( toplevel );
++    send_client_surface( surface, &record );
++}
++
++static void vexa_client_surface_present( struct client_surface *client, HDC hdc )
++{
++    vexa_client_surface_update( client );
++}
++
++static void vexa_client_surface_detach( struct client_surface *client )
++{
++    struct vexa_client_surface *surface = impl_from_client_surface( client );
++    struct vexa_wire record = surface->sent;
++
++    if (!record.magic) return;
++    record.surface.flags = 0;
++    send_client_surface( surface, &record );
++}
++
++static void vexa_client_surface_destroy( struct client_surface *client )
++{
++    struct vexa_wire record = vexa_wire_make( VEXA_SURFACE_GONE, impl_from_client_surface( client )->id );
++    send_to_app( &record, NULL, 0 );
++}
++
++static const struct client_surface_funcs vexa_client_surface_funcs =
++{
++    .destroy = vexa_client_surface_destroy,
++    .detach = vexa_client_surface_detach,
++    .update = vexa_client_surface_update,
++    .present = vexa_client_surface_present,
++};
++
++struct client_surface *create_client_surface( HWND hwnd )
++{
++    struct vexa_client_surface *surface;
++
++    if (!(surface = client_surface_create( sizeof(*surface), &vexa_client_surface_funcs, hwnd ))) return NULL;
++    surface->id = new_id();
++    return &surface->client;
++}
++
++UINT64 client_surface_id( struct client_surface *client )
++{
++    return impl_from_client_surface( client )->id;
++}
+diff --git a/dlls/winevexa.drv/wire_io.h b/dlls/winevexa.drv/wire_io.h
+new file mode 100644
+index 0000000..e1ef472
+--- /dev/null
++++ b/dlls/winevexa.drv/wire_io.h
+@@ -0,0 +1,91 @@
++// Sending and receiving the records of protocol.h. Plain C, shared like protocol.h.
++#pragma once
++#include "protocol.h"
++
++#include <errno.h>
++#include <poll.h>
++#include <stddef.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/time.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++static inline struct vexa_wire vexa_wire_make(uint32_t type, uint64_t id) {
++    struct vexa_wire m;
++    memset(&m, 0, sizeof m);
++    m.magic = VEXA_WIRE_MAGIC;
++    m.type = type;
++    m.id = id;
++    return m;
++}
++
++static inline int vexa_wire_write(int fd, const void *data, size_t size) {
++    const char *at = (const char *)data;
++    while (size) {
++        const ssize_t done = send(fd, at, size, MSG_NOSIGNAL);
++        if (done < 0 && errno == EINTR) continue;
++        if (done <= 0) return 0;
++        at += done;
++        size -= (size_t)done;
++    }
++    return 1;
++}
++
++// A sender with a payload needs a lock around this, as do several senders on one socket.
++static inline int vexa_wire_send(int fd, struct vexa_wire *m, const void *payload, uint32_t size) {
++    m->payload = size;
++    return vexa_wire_write(fd, m, sizeof *m) && (!size || vexa_wire_write(fd, payload, size));
++}
++
++static inline int vexa_wire_read(int fd, void *data, size_t size) {
++    char *at = (char *)data;
++    while (size) {
++        const ssize_t done = recv(fd, at, size, 0);
++        if (done < 0 && errno == EINTR) continue;
++        if (done <= 0) return 0;
++        at += done;
++        size -= (size_t)done;
++    }
++    return 1;
++}
++
++// False for a closed connection as well as for a record nobody may send.
++static inline int vexa_wire_receive(int fd, struct vexa_wire *m) { return vexa_wire_read(fd, m, sizeof *m) && vexa_wire_valid(m); }
++
++static inline int vexa_wire_wait(int fd, int milliseconds) {
++    struct pollfd watched;
++    int ready;
++    watched.fd = fd;
++    watched.events = POLLIN;
++    watched.revents = 0;
++    do ready = poll(&watched, 1, milliseconds); while (ready < 0 && errno == EINTR);
++    return ready > 0;
++}
++
++static inline void vexa_wire_limit(int fd, int option, int milliseconds) {
++    struct timeval limit;
++    limit.tv_sec = milliseconds / 1000;
++    limit.tv_usec = milliseconds % 1000 * 1000;
++    setsockopt(fd, SOL_SOCKET, option, &limit, sizeof limit);
++}
++
++// Connects and says Hello; -1 if the app is not there. Sending never blocks a game for long.
++static inline int vexa_wire_connect(const char *path, int role, uint64_t id) {
++    struct sockaddr_un address;
++    struct vexa_wire hello = vexa_wire_make(VEXA_HELLO, id);
++    int fd;
++    if (!path || !*path || strlen(path) >= sizeof address.sun_path) return -1;
++    memset(&address, 0, sizeof address);
++    address.sun_family = AF_UNIX;
++    strcpy(address.sun_path, path);
++    if ((fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0) return -1;
++    vexa_wire_limit(fd, SO_SNDTIMEO, 1000);
++    hello.hello.role = role;
++    hello.hello.pid = getpid();
++    if (connect(fd, (struct sockaddr *)&address, sizeof address) || !vexa_wire_send(fd, &hello, NULL, 0)) {
++        close(fd);
++        return -1;
++    }
++    return fd;
++}
+diff --git a/programs/explorer/desktop.c b/programs/explorer/desktop.c
+index 8f28af6..de53877 100644
+--- a/programs/explorer/desktop.c
++++ b/programs/explorer/desktop.c
+@@ -1002,7 +1002,7 @@ static void load_graphics_driver( const WCHAR *driver, GUID *guid )
+     BOOL null_driver = FALSE;
+     HMODULE module = 0;
+     HKEY hkey;
+-    char error[80];
++    char error[80], env[64];
+ 
+     if (!driver)
+     {
+@@ -1015,6 +1015,9 @@ static void load_graphics_driver( const WCHAR *driver, GUID *guid )
+             RegQueryValueExW( hkey, L"Graphics", 0, NULL, (LPBYTE)buffer, &count );
+             RegCloseKey( hkey );
+         }
++        /* the VEXA app chooses for each launch */
++        if (!__wine_get_unix_env( "VEXA_GRAPHICS_DRIVER", env, sizeof(env) ) && env[0])
++            MultiByteToWideChar( CP_UTF8, 0, env, -1, buffer, ARRAY_SIZE(buffer) );
+     }
+     else lstrcpynW( buffer, driver, ARRAY_SIZE( buffer ));
+ 
