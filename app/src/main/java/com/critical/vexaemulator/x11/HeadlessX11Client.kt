@@ -18,6 +18,7 @@ class HeadlessX11Client(private val context: Context) {
     private var width = 1280
     private var height = 720
     private var captureFrames = false
+    private var draw = true
     private val reply = Messenger(object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
             when (msg.what) {
@@ -35,7 +36,7 @@ class HeadlessX11Client(private val context: Context) {
                     replyTo = reply
                     data = Bundle().apply {
                         putString(RealX11Service.ROOTFS, rootfs)
-                        putBoolean(RealX11Service.HEADLESS, true)
+                        putBoolean(RealX11Service.HEADLESS, draw)
                         putInt(RealX11Service.WIDTH, width)
                         putInt(RealX11Service.HEIGHT, height)
                         putBoolean(RealX11Service.CAPTURE_FRAMES, captureFrames)
@@ -52,12 +53,15 @@ class HeadlessX11Client(private val context: Context) {
         width: Int,
         height: Int,
         captureFrames: Boolean = false,
+        /** False: nobody sees the windows, so they are not drawn either. */
+        draw: Boolean = true,
     ) {
         check(Looper.myLooper() != Looper.getMainLooper())
         this.rootfs = rootfs
         this.width = width
         this.height = height
         this.captureFrames = captureFrames
+        this.draw = draw
         registered = context.bindService(
             Intent(context, RealX11Service::class.java),
             connection,

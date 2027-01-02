@@ -1369,7 +1369,9 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             }.let { request ->
                 val extra = intent.getStringArrayExtra(EXTRA_EXTRA_ENV)?.toList().orEmpty()
                 val driver = if (VexaPrefs.wineDriverFor(program.id)) listOf("VEXA_GRAPHICS_DRIVER=vexa") else emptyList()
-                request.copy(launchEnv = request.launchEnv + driver + extra)
+                val client = if (!ProtonLaunch.isWindowsExecutable(request)) emptyList() else
+                    com.critical.vexaemulator.steam.SteamClientHost.choice(program, VexaPrefs.steamClientFor(program.id))
+                request.copy(launchEnv = request.launchEnv + driver + client + extra)
             }
             if (ProtonLaunch.isWindowsExecutable(request)) {
                 startWindowsGuest(request)
@@ -1608,7 +1610,8 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         val session: GameSession =
             if ("VEXA_GRAPHICS_DRIVER=vexa" in prepared.launchEnv) {
-                WineSession(this, VexaPrefs.stretchFor(intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty()), { tryFinishProtonLaunch() }, onFailed)
+                WineSession(this, VexaPrefs.stretchFor(intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty()),
+                    com.critical.vexaemulator.steam.SteamClientHost.isUsedBy(prepared.launchEnv), { tryFinishProtonLaunch() }, onFailed)
             } else ProtonSession(this, { tryFinishProtonLaunch() }, onFailed)
         proton = session
         presentedView = session.view

@@ -119,6 +119,12 @@ object VexaPrefs {
     /** Windows games without an X server, see winedrv/WineSession.kt. */
     fun wineDriverFor(programId: String): Boolean = gameBool(programId, "wine_driver", false)
     fun updateWineDriverFor(programId: String, enabled: Boolean) = putGameBool(programId, "wine_driver", enabled)
+    /** Whether a Windows game runs with Valve's Steam client. Null: not chosen, so SteamClientHost decides. */
+    fun steamClientFor(programId: String): Boolean? {
+        val key = "game.$programId.steam_client"
+        return sp?.let { if (it.contains(key)) it.getBoolean(key, true) else null }
+    }
+    fun updateSteamClientFor(programId: String, enabled: Boolean) = putGameBool(programId, "steam_client", enabled)
     fun stretchFor(programId: String): Boolean = gameBool(programId, "stretch", stretchFullscreen)
 
     fun updateVulkanFor(programId: String, enabled: Boolean) = putGameBool(programId, "vulkan", enabled)

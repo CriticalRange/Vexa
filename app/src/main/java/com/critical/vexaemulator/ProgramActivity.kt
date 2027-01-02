@@ -187,6 +187,10 @@ private fun ProgramScreen(
     var detailedHud by remember(programId) { mutableStateOf(VexaPrefs.detailedDxvkHudFor(programId)) }
     var padKeys by remember(programId) { mutableStateOf(VexaPrefs.padKeysFor(programId)) }
     var wineDriver by remember(programId) { mutableStateOf(VexaPrefs.wineDriverFor(programId)) }
+    val isEpic = described.env.any { it.startsWith("VEXA_EPIC_APP=") }
+    var steamClient by remember(programId) {
+        mutableStateOf(VexaPrefs.steamClientFor(programId) ?: (com.critical.vexaemulator.steam.SteamGameIdentity.appId(described) != null))
+    }
     var stretch by remember(programId) { mutableStateOf(VexaPrefs.stretchFor(programId)) }
     var actionHeight by remember { mutableIntStateOf(0) }
     val actionBottom = with(LocalDensity.current) { actionHeight.toDp() } + 16.dp
@@ -261,9 +265,19 @@ private fun ProgramScreen(
                                 VexaPrefs.updatePadKeysFor(programId, it)
                             },
                         )
+                        if (!isEpic) SwitchRow(
+                            label = "Steam client",
+                            description = "Many Steam games need it · without it they start faster and offline · applies on next launch",
+                            checked = steamClient,
+                            icon = VexaGlyph.Cube,
+                            onCheckedChange = {
+                                steamClient = it
+                                VexaPrefs.updateSteamClientFor(programId, it)
+                            },
+                        )
                         SwitchRow(
                             label = "Direct display (experimental)",
-                            description = "Without the X server · not for OpenGL games · applies on next launch",
+                            description = "The game's windows and input skip the X server · applies on next launch",
                             checked = wineDriver,
                             icon = VexaGlyph.Cube,
                             onCheckedChange = {

@@ -3,6 +3,8 @@ package com.critical.vexaemulator.winedrv
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -11,16 +13,17 @@ import android.view.SurfaceView
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
-import com.critical.vexaemulator.steam.SteamClientHost
 import com.critical.vexaemulator.x11.GameSession
+import com.critical.vexaemulator.x11.HeadlessX11Client
 import com.critical.vexaemulator.x11.ProtonLaunch
 import com.critical.vexaemulator.x11.ProtonVexa
 import java.io.File
 
-/** A Windows game without an X server. */
+/** A Windows game without an X server. Steam's client needs one; with [steam] it gets its own, which nobody sees. */
 class WineSession(
     private val context: Context,
     stretch: Boolean,
+    private val steam: Boolean,
     private val onRendererReady: () -> Unit,
     private val onFailed: (String) -> Unit,
 ) : GameSession {
@@ -29,6 +32,7 @@ class WineSession(
     private val rate = ProtonVexa.refreshRate(context)
     private var clipTime = 0L
     private var released = false
+    private val steamDisplay = HeadlessX11Client(context)
 
     override val view = DisplayView(context)
     override var rendererReady = false
@@ -48,6 +52,22 @@ class WineSession(
             return
         }
         view.show()
+        if (!steam) return ready()
+        kotlin.concurrent.thread(name = "steam-display") {
+            val failure = runCatching {
+                steamDisplay.start(rootfs.path, ProtonLaunch.SCREEN_WIDTH, ProtonLaunch.SCREEN_HEIGHT, draw = false)
+            }.exceptionOrNull()
+            Handler(Looper.getMainLooper()).post {
+                when {
+                    released -> steamDisplay.close()
+                    failure != null -> onFailed("The Steam client's display: ${failure.message}")
+                    else -> ready()
+                }
+            }
+        }
+    }
+
+    private fun ready() {
         rendererReady = true
         view.requestFocus()
         onRendererReady()
@@ -58,6 +78,7 @@ class WineSession(
         released = true
         rendererReady = false
         desktop.close()
+        if (steam) steamDisplay.close()
     }
 
     override fun key(keyCode: Int, down: Boolean) = view.key(keyCode, down)
@@ -203,7 +224,6 @@ class WineSession(
         /** The launch asks for it with VEXA_GRAPHICS_DRIVER=vexa, and this phone and its Wine can do it. */
         fun isWanted(context: Context, environment: List<String>): Boolean =
             environment.lastOrNull { it.startsWith("VEXA_GRAPHICS_DRIVER=") }?.substringAfter('=') == "vexa" &&
-                !SteamClientHost.isUsedBy(environment) && // Steam's own client needs the X server
                 WineDisplay.available && File(ProtonVexa.root(context), "lib/wine/aarch64-unix/winevexa.so").isFile
     }
 }

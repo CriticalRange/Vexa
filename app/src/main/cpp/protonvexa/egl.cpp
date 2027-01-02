@@ -167,6 +167,11 @@ EGLBoolean DestroyContext(EGLDisplay, EGLContext context) {
 }
 
 EGLSurface CreateWindowSurface(EGLDisplay, EGLConfig, EGLNativeWindowType window, const EGLint *) {
+    // Wine's driver without the X server counts its surfaces above 32 bits.
+    if (const uint64_t surface = reinterpret_cast<uintptr_t>(window); surface >> 32) {
+        Done();
+        return new Surface{Vexa::X11::GlDriverWindow(surface), 0, 0};
+    }
     // The presenter asks for the window over a connection of its own, which must not overtake its creation.
     if (const auto sync = X11<int (*)(void *, int)>("XSync"); sync && xDisplay) sync(xDisplay, 0);
     Done();
@@ -221,6 +226,11 @@ EGLenum QueryApi() { return EGL_OPENGL_API; }
 EGLBoolean Accept() { return Done(); }
 EGLBoolean Refuse() { return Fail(EGL_BAD_MATCH); }
 } // namespace
+
+/// winevexa.drv looks for this; without it, it offers no OpenGL.
+extern "C" __attribute__((visibility("default"))) void vexa_surface_size(uint64_t surface, int width, int height) {
+    Vexa::X11::SetGlDriverSize(surface, uint32_t(width), uint32_t(height));
+}
 
 extern "C" __attribute__((visibility("default"))) const char *eglQueryString(EGLDisplay display, EGLint name) {
     switch (name) {

@@ -3,6 +3,7 @@ package com.critical.vexaemulator.steam
 import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Process
+import com.critical.vexaemulator.guest.GuestProgram
 import com.critical.vexaemulator.logging.LogCategory
 import com.critical.vexaemulator.logging.LogLevel
 import com.critical.vexaemulator.logging.VexaLogger
@@ -39,6 +40,17 @@ object SteamClientHost {
     private fun shared(context: Context) = File(context.filesDir, "sipc")
 
     fun isInstalled(context: Context) = File(folder(context), "steamrtarm64/steam").isFile
+
+    /**
+     * Windows games of Steam run with its client, as on a PC: some quit without it, and the file does not
+     * tell which. The switch on the game's page overrules. Empty for other games: isNeeded decides.
+     */
+    fun choice(program: GuestProgram, chosen: Boolean?): List<String> = when {
+        program.env.any { it.startsWith("VEXA_EPIC_APP=") } -> emptyList()
+        chosen != null -> listOf("VEXA_STEAM_CLIENT=${if (chosen) 1 else 0}")
+        SteamGameIdentity.appId(program) != null -> listOf("VEXA_STEAM_CLIENT=1")
+        else -> emptyList()
+    }
 
     /** Steam's own protection refuses to start without a client. VEXA_STEAM_CLIENT=1 or 0 overrules. */
     fun isNeeded(executable: File, environment: List<String>): Boolean =
@@ -148,7 +160,7 @@ object SteamClientHost {
         }
         throw SteamClientException(
             if (refused != null) "Steam did not accept the saved sign-in (code $refused). Sign out of Steam in VEXA and sign in again."
-            else "Steam could not sign in. Check the internet connection and try again.",
+            else "Steam could not sign in. Check the internet connection and try again. Some games also run with \"Steam client\" switched off on the game's page.",
         )
     }
 

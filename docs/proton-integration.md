@@ -53,9 +53,10 @@ the frames on time. The same menu through the X server had 127.5 FPS, 86.6 % on 
 ## Windows without the X server (winevexa.drv)
 
 With "Direct display" on a game's page, or `VEXA_GRAPHICS_DRIVER=vexa` in its environment, Wine shows its windows through a driver of our own
-(`scripts/patches/proton/0010-winevexa-drv.patch`) and no X server runs. `x11` is the default. Linux games, games that
-need Valve's Steam client, and phones older than Android 12 always use the X server. OpenGL games have to stay on `x11`:
-`x11/gl_present.cpp` wants an X window.
+(`scripts/patches/proton/0010-winevexa-drv.patch`) and the game needs no X server. `x11` is the default. Linux games and phones older than Android 12 always use the X server.
+
+Valve's Steam client does need one. `WineSession` then starts it for the client alone, without a renderer: nobody sees its
+windows, and the game never connects to it.
 
 The app side (`winedrv/compositor.cpp`, in the activity) only puts pictures where it is told: Wine itself
 moves, stacks, resizes and activates windows, as in a virtual desktop. Each top-level window is a layer of
@@ -68,6 +69,8 @@ Android's compositor and a game's picture is a layer inside its window, so the X
 - **Vulkan**: `winedrv/driver_wsi.cpp` stands before `x11/vulkan_wsi.cpp` and takes Xlib surfaces without a display,
   whose window number is the driver's surface number (always above 32 bits). The game draws in its own format, BGRA
   included; the GPU turns the frame into one of six RGBA buffers. This holds for windowed games too.
+- **OpenGL**: `x11/gl_present.cpp` sends the frames over the same kind of connection. `vexa_surface_size` in `egl.cpp` tells it
+  the window's size, and a surface gets a 32-bit stand-in number from `kGlDriver` on, because the translator has no room for more.
 - **Input** goes to the oldest process, the one that owns the desktop. The app keeps the cursor's position, so moving
   it costs no round trip. A hidden cursor that the program keeps putting back is taken for a camera, and then only
   distances are sent.
@@ -140,11 +143,15 @@ Android's own C library lacks the shared memory and semaphores its downloader ne
 Checked on the phone: the backend check with network, a start with Epic's arguments from a local offline test
 entry, and the message without an account. Not checked yet: a real account, a download and an owned game.
 
-## Valve's ARM64 Steam client for protected games (2027-01-01)
+## Valve's ARM64 Steam client (2027-01-01, for all Steam games since 2027-01-02)
 
 Games wrapped by Steam's own protection (an executable section named `.bind`) refuse to start without a
 running Steam client. For these VEXA starts Valve's ARM64 Linux client, signs it in with the saved
-session, and lets the game continue when the client is logged on. Other games never start it.
+session, and lets the game continue when the client is logged on.
+
+Other games quit without Steam too (Bloons TD 6: `SteamApi_Init failed`), and their files do not tell.
+So every Windows game with a Steam app id started from the library gets the client. The switch "Steam
+client" on the game's page turns it off; the game then starts faster and offline. Epic games and direct launches by scripts only follow the `.bind` rule.
 `VEXA_STEAM_CLIENT=1` or `=0` in the launch environment overrules the choice. Nothing of the protection
 is removed or emulated.
 
@@ -169,7 +176,11 @@ is removed or emulated.
 Checked on the phone on 2027-01-02: Dead Cells (app 588650, 32-bit) plays, 143 FPS at the start of a run, with
 sound and its earlier save. Sign-in takes about 12 s.
 
-Limit: an internet connection is needed at each start.
+Many games keep their saves in a folder named after the Steam account, and in another one (`0`, `user`) without the client.
+Brotato carries its old saves over by itself; Megabonk does not.
+
+Limits: an internet connection is needed at each start. The client uses 660-860 MB (PSS and swap, nine processes) and
+about 4-10% of one core beside a running game.
 
 ## Fast x87 for 32-bit Windows games (2027-01-01)
 

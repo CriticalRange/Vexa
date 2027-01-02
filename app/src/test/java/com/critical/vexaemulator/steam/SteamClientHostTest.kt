@@ -1,5 +1,6 @@
 package com.critical.vexaemulator.steam
 
+import com.critical.vexaemulator.guest.GuestProgram
 import com.critical.vexaemulator.x11.ProtonLaunch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,6 +31,22 @@ class SteamClientHostTest {
         assertFalse(SteamClientHost.isNeeded(plain, emptyList()))
         assertFalse(SteamClientHost.isNeeded(shielded, listOf("VEXA_STEAM_CLIENT=0")))
         assertTrue(SteamClientHost.isNeeded(plain, listOf("VEXA_STEAM_CLIENT=1")))
+    }
+
+    @Test
+    fun `Steam games run with the client unless it is switched off`() {
+        fun game(vararg env: String, appId: String? = null) = GuestProgram(
+            id = "g", title = "g", summary = "", assetPath = "", fileName = "g.exe", env = env.toList(), steamAppId = appId,
+        )
+        val on = listOf("VEXA_STEAM_CLIENT=1")
+        val off = listOf("VEXA_STEAM_CLIENT=0")
+        assertEquals(on, SteamClientHost.choice(game(appId = "960090"), null))
+        assertEquals(on, SteamClientHost.choice(game("SteamAppId=960090"), null))
+        assertEquals(off, SteamClientHost.choice(game(appId = "960090"), false))
+        assertEquals(on, SteamClientHost.choice(game(), true))
+        assertEquals(emptyList<String>(), SteamClientHost.choice(game(), null))
+        assertEquals(emptyList<String>(), SteamClientHost.choice(game("SteamAppId=0"), null))
+        assertEquals(emptyList<String>(), SteamClientHost.choice(game("VEXA_EPIC_APP=x"), true))
     }
 
     @Test
