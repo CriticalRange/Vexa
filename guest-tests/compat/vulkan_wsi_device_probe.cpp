@@ -9,7 +9,7 @@
 #include <chrono>
 #include <vector>
 #include "../../app/src/main/cpp/x11/vulkan_wsi.h"
-#include "../../app/src/main/cpp/x11/x11_present.h"
+#include "../../app/src/main/cpp/x11/x11_client.h"
 
 #define CHECK(call) do { VkResult r = (call); if (r != VK_SUCCESS) { fprintf(stderr, "%s -> %d at %d\n", #call, r, __LINE__); return 1; } } while (0)
 #define BRIDGE(name) ([] { auto fn = reinterpret_cast<PFN_##name>(Vexa_X11VulkanGetProcAddr(#name)); return fn ? fn : &name; }())
@@ -36,7 +36,7 @@ int main(int argc, char **argv) {
   using Register = void (*)(VkPhysicalDevice, VkDevice, const VkDeviceCreateInfo*);
   reinterpret_cast<Register>(Vexa_X11VulkanGetProcAddr("VexaRegisterX11Device"))(physical[0], device, &deviceInfo);
   VkQueue queue{}; vkGetDeviceQueue(device, family, 0, &queue);
-  Vexa::X11::PresentConnection windowConnection;
+  Vexa::X11::Client windowConnection;
   std::string error;
   if (!windowConnection.Connect(argv[1], error)) { fprintf(stderr, "%s\n", error.c_str()); return 1; }
   const uint32_t window = windowConnection.CreateWindow(640, 480, error);

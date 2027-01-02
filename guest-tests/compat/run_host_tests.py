@@ -11,7 +11,7 @@ TESTS = (
     'evaluator_state', 'evaluator_glue', 'evaluator_draw', 'selection_state',
     'legacy_lighting_state', 'legacy_lighting_guest', 'legacy_lighting_wire_abi',
     'ff_legacy_state', 'selection_draw', 'legacy_array_decode', 'stipple_core', 'present_result',
-    'vma_prot_transition',
+    'vma_prot_transition', 'visible_area',
 )
 
 

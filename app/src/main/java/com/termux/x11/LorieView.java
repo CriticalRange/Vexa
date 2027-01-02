@@ -34,6 +34,7 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
     private Runnable connectionListener;
     private IntConsumer syncListener;
     private SurfaceListener surfaceListener;
+    private Runnable pointerListener;
     private int screenWidth = 1280, screenHeight = 720;
     private int screenRefreshRate = 60;
     private DisplayManager displayManager;
@@ -96,8 +97,10 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
     }
     public void setConnectionListener(Runnable listener) { checkThread(); connectionListener = listener; }
     /** VEXA: where the X screen is shown. The surface is null while there is none. */
-    public interface SurfaceListener { void onSurface(Surface surface, int left, int top, int right, int bottom, float refreshRate, boolean turned); }
+    public interface SurfaceListener { void onSurface(Surface surface, int left, int top, int right, int bottom, float refreshRate); }
     public void setSurfaceListener(SurfaceListener listener) { checkThread(); surfaceListener = listener; if (getWidth() > 0) tellSurface(true); }
+    /** VEXA: called after each pointer event for the X server. */
+    public void setPointerListener(Runnable listener) { checkThread(); pointerListener = listener; }
     private void tellSurface(boolean shown) {
         if (surfaceListener == null) return;
         Surface surface = shown ? getHolder().getSurface() : null;
@@ -105,8 +108,7 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
         boolean known = viewportWidth > 0 && viewportHeight > 0;
         int left = known ? viewportX : 0, top = known ? viewportY : 0;
         surfaceListener.onSurface(surface, left, top, left + (known ? viewportWidth : getWidth()),
-                top + (known ? viewportHeight : getHeight()), screenRefreshRate,
-                getDisplay() != null && getDisplay().getRotation() % 2 == 1); // 90 or 270 degrees
+                top + (known ? viewportHeight : getHeight()), screenRefreshRate);
     }
     public void setSyncListener(IntConsumer listener) { checkThread(); syncListener = listener; }
     /** Consumes fd even if this view has already been released. */
@@ -171,7 +173,7 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
         }
     }
     /** Permanent disposal. A temporarily detached view recreates its endpoint on attachment. */
-    public void release() { checkThread(); released = true; connectionListener = null; syncListener = null; tellSurface(false); surfaceListener = null; destroyContext(); }
+    public void release() { checkThread(); released = true; connectionListener = null; syncListener = null; tellSurface(false); surfaceListener = null; pointerListener = null; destroyContext(); }
     public void sendSync(int serial) { checkThread(); if (mNativeContext != 0) sendSync(mNativeContext, serial); }
     @Keep private void onSyncReply(int serial) { if (syncListener != null) syncListener.accept(serial); }
     @Keep private void setRendererViewport(int x, int y, int w, int h, float sx, float sy, float sw, float sh) {
@@ -218,6 +220,7 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
             else pressedButtons &= ~(1 << button);
         }
         sendMouseEvent(mNativeContext, x, y, button, down, relative);
+        if (pointerListener != null) pointerListener.run();
     }
     private void releaseInputs() {
         if (mNativeContext != 0) {

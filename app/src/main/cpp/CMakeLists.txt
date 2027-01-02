@@ -57,7 +57,7 @@ add_library(${CMAKE_PROJECT_NAME} SHARED
     runtime/loader_main.cpp
     runtime/surface_bridge.cpp
     runtime/frame_counter.cpp
-    x11/x11_present.cpp
+    x11/x11_client.cpp
     x11/gl_present.cpp
     x11/vulkan_wsi.cpp
     x11/direct_present.cpp
@@ -225,7 +225,7 @@ endforeach()
 add_custom_target(vexashaders DEPENDS ${VEXA_SHADERS})
 
 # The activity's side of x11/direct_present.h.
-add_library(vexadisplay SHARED x11/direct_display.cpp)
+add_library(vexadisplay SHARED x11/direct_display.cpp x11/x11_client.cpp)
 target_compile_features(vexadisplay PRIVATE cxx_std_20)
 target_compile_options(vexadisplay PRIVATE -O2 -g -Wall -Wextra)
 target_link_options(vexadisplay PRIVATE -static-libstdc++ -Wl,--no-undefined)
@@ -248,7 +248,7 @@ target_link_libraries(vexaalsa aaudio)
 add_library(vexasdl SHARED protonvexa/sdl_gamepad.cpp)
 # The Vulkan library presents through the same X11 code as the x86 runtime.
 add_library(vexavulkan SHARED
-    runtime/frame_counter.cpp protonvexa/vulkan_loader.cpp winedrv/driver_wsi.cpp x11/vulkan_wsi.cpp x11/x11_present.cpp x11/direct_present.cpp x11/quarter_turn.cpp)
+    runtime/frame_counter.cpp protonvexa/vulkan_loader.cpp winedrv/driver_wsi.cpp x11/vulkan_wsi.cpp x11/x11_client.cpp x11/direct_present.cpp x11/quarter_turn.cpp)
 target_compile_definitions(vexavulkan PRIVATE VEXA_PACED_BY_LOADER)
 foreach(VEXA_TURNING_TARGET vexa vexavulkan)
     add_dependencies(${VEXA_TURNING_TARGET} vexashaders)
@@ -259,7 +259,7 @@ target_link_libraries(vexavulkan android log dl)
 # Desktop OpenGL: Wine's libEGL.so.1, and FEX's GL translator without the emulator. Its halves find each
 # other by hashes, so this one comes from the same FEX build as libGL-host.so.
 add_library(vexaegl SHARED
-    runtime/frame_counter.cpp protonvexa/egl.cpp x11/gl_present.cpp x11/x11_present.cpp x11/direct_present.cpp)
+    runtime/frame_counter.cpp protonvexa/egl.cpp x11/gl_present.cpp x11/x11_client.cpp x11/direct_present.cpp)
 target_link_libraries(vexaegl android log dl)
 add_library(vexagl SHARED protonvexa/native_guest.cpp)
 target_include_directories(vexagl PRIVATE

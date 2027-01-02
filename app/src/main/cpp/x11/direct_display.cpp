@@ -1,20 +1,30 @@
-// The activity's side of direct_present.h: a layer over the X server's view that shows the game's
-// own buffers. Android scales them in the display hardware when it can.
+// The activity's side of direct_present.h: layers over the X server's view that show the games' own
+// buffers. Android scales them in the display hardware when it can. One thread asks the X server where
+// the games' windows are, what covers them, and where the pointer is, which gets a layer of its own.
 #include "direct_present.h"
+#include "x11_client.h"
+#include "../winedrv/desktop_logic.h"
+#include "../winedrv/pixels.h"
 
 #include <android/hardware_buffer.h>
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include <android/surface_control.h>
+#include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <dlfcn.h>
 #include <jni.h>
+#include <map>
 #include <memory>
 #include <mutex>
-#include <pthread.h>
+#include <optional>
 #include <poll.h>
+#include <pthread.h>
+#include <string>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -23,77 +33,310 @@
 #include <unistd.h>
 #include <vector>
 
+using Vexa::X11::Area;
 using Vexa::X11::DirectMessage;
 using Vexa::X11::DirectType;
 using Vexa::X11::kDirectMaxBuffers;
+using Vexa::X11::Place;
 
 namespace {
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
 template <class... T> void Log(const char *format, T... values) { __android_log_print(ANDROID_LOG_INFO, "VexaDirect", format, values...); }
 
 // Newer than the oldest Android VEXA runs on.
-using SetBufferWithRelease = void (*)(ASurfaceTransaction *, ASurfaceControl *, AHardwareBuffer *, int, void *, void (*)(void *, int));
-using SetBackPressure = void (*)(ASurfaceTransaction *, ASurfaceControl *, bool);
-using SetPosition = void (*)(ASurfaceTransaction *, ASurfaceControl *, int32_t, int32_t);
-using SetScale = void (*)(ASurfaceTransaction *, ASurfaceControl *, float, float);
-using SetTransform = void (*)(ASurfaceTransaction *, ASurfaceControl *, int32_t);
 template <class T> T Optional(const char *name) { return reinterpret_cast<T>(dlsym(RTLD_DEFAULT, name)); }
+const auto setWithRelease = Optional<void (*)(ASurfaceTransaction *, ASurfaceControl *, AHardwareBuffer *, int, void *, void (*)(void *, int))>("ASurfaceTransaction_setBufferWithRelease");
+const auto setBackPressure = Optional<void (*)(ASurfaceTransaction *, ASurfaceControl *, bool)>("ASurfaceTransaction_setEnableBackPressure");
+const auto setPosition = Optional<void (*)(ASurfaceTransaction *, ASurfaceControl *, int32_t, int32_t)>("ASurfaceTransaction_setPosition");
+const auto setScale = Optional<void (*)(ASurfaceTransaction *, ASurfaceControl *, float, float)>("ASurfaceTransaction_setScale");
+const auto setTransform = Optional<void (*)(ASurfaceTransaction *, ASurfaceControl *, int32_t)>("ASurfaceTransaction_setBufferTransform");
+const auto setCrop = Optional<void (*)(ASurfaceTransaction *, ASurfaceControl *, const ARect &)>("ASurfaceTransaction_setCrop");
 
-struct Freed {
-    uint32_t index, serial;
-    int fence;
-    bool hidden; // not a buffer: the layer is gone
-};
-// Written by Android's callback threads, which may outlive the session.
-struct Mailbox {
-    std::mutex mutex;
-    std::deque<Freed> freed;
-    int event = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    ~Mailbox() {
-        for (const auto &item : freed) if (item.fence >= 0) close(item.fence);
-        if (event >= 0) close(event);
-    }
-    void Wake() { eventfd_write(event, 1); }
-    void Push(Freed item) {
-        {
-            std::lock_guard lock(mutex);
-            freed.push_back(item);
-        }
-        Wake();
-    }
-};
 struct Layer {
     ASurfaceControl *const control;
     explicit Layer(ASurfaceControl *owned) : control(owned) {}
     Layer(const Layer &) = delete;
     ~Layer() { ASurfaceControl_release(control); }
 };
-struct Released {
-    std::shared_ptr<Mailbox> mailbox;
-    std::shared_ptr<Layer> layer;
-    uint32_t index, serial;
-    bool any;
+using LayerRef = std::shared_ptr<Layer>;
+
+struct Transaction {
+    ASurfaceTransaction *const raw = ASurfaceTransaction_create();
+    Transaction() = default;
+    Transaction(const Transaction &) = delete;
+    ~Transaction() {
+        ASurfaceTransaction_apply(raw);
+        ASurfaceTransaction_delete(raw);
+    }
 };
 
+// What Android's callback threads, which may outlive the session, and the watcher tell a session.
+struct Mailbox {
+    struct Freed {
+        uint32_t serial;
+        int fence;
+    };
+    std::mutex mutex;
+    std::deque<Freed> freed;
+    Place place;
+    bool found = false; // the watcher has looked
+    const int event = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    ~Mailbox() {
+        for (const auto &item : freed) if (item.fence >= 0) close(item.fence);
+        if (event >= 0) close(event);
+    }
+    void Wake() { eventfd_write(event, 1); }
+    void Free(uint32_t serial, int fence) {
+        {
+            std::lock_guard lock(mutex);
+            freed.push_back({serial, fence});
+        }
+        Wake();
+    }
+};
+struct Game {
+    uint32_t window;
+    std::weak_ptr<Mailbox> mailbox;
+    bool showing = false;
+};
+
+// Where the X server's screen is on the phone's. Guards all below.
+struct View {
+    ANativeWindow *window = nullptr;
+    ARect area{};
+    float rate = 0;
+    uint32_t generation = 0; // layers end with the surface they are on
+    bool Ready() const { return window && area.right > area.left && area.bottom > area.top; }
+};
 std::mutex viewMutex;
-ANativeWindow *view = nullptr;
-ARect target{};
-float refreshRate = 0;
-bool viewTurned = false; // landscape on an upright panel; otherwise turned buffers gain nothing
-uint32_t viewGeneration = 0; // a new surface ends the sessions drawn on the old one
-std::weak_ptr<Mailbox> active[8];
+View view;
+std::map<uint64_t, Game> games;
+uint64_t lastGame = 0; // also the order of the layers
+constexpr int kPointerLevel = 1 << 30;
 
-class Session {
-    const int fd;
-    std::shared_ptr<Mailbox> mailbox = std::make_shared<Mailbox>();
-    AHardwareBuffer *buffers[kDirectMaxBuffers]{};
-    AHardwareBuffer_Desc descriptions[kDirectMaxBuffers]{};
-    std::shared_ptr<Layer> layer;
+// Asks the X server, which has no events for most of this.
+class Watcher {
+    // Windows rarely move. The pointer is followed at the screen's pace while it moves; input wakes this.
+    static constexpr auto kWindows = 100ms, kRest = 50ms, kActive = 300ms;
+    const std::string socket;
+    const int event = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    std::atomic<bool> stopped{false};
+    Vexa::X11::Client x;
+    Vexa::X11::Pointer pointer;
+    int screenWidth = 0, screenHeight = 0;
+    LayerRef layer;
     uint32_t generation = 0;
-    uint32_t shownIndex = 0, shownSerial = 0;
-    bool shown = false;
-    std::deque<Freed> waiting;
+    bool drawn = false;
 
-    bool Reply(DirectType type, uint32_t index = 0, uint32_t serial = 0) {
+    void HidePointer() {
+        if (!layer) return;
+        Transaction transaction;
+        ASurfaceTransaction_reparent(transaction.raw, layer->control, nullptr);
+        layer.reset();
+        drawn = false;
+    }
+    // RGBA and turned, like the games' frames and for the same reasons.
+    AHardwareBuffer *PointerPicture() const {
+        const AHardwareBuffer_Desc wanted{uint32_t(pointer.height), uint32_t(pointer.width), 1, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+                                          AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY, 0, 0, 0};
+        AHardwareBuffer *buffer = nullptr;
+        if (AHardwareBuffer_allocate(&wanted, &buffer)) return nullptr;
+        AHardwareBuffer_Desc got;
+        AHardwareBuffer_describe(buffer, &got);
+        void *memory = nullptr;
+        if (AHardwareBuffer_lock(buffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY, -1, nullptr, &memory)) {
+            AHardwareBuffer_release(buffer);
+            return nullptr;
+        }
+        std::vector<uint32_t> rgba(pointer.pixels.size());
+        for (size_t n = 0; n < rgba.size(); ++n) rgba[n] = vexa_swizzle(pointer.pixels[n]);
+        Vexa::WineDrv::TurnPixels(static_cast<uint32_t *>(memory), int(got.stride), rgba.data(), pointer.width, pointer.height);
+        AHardwareBuffer_unlock(buffer, nullptr);
+        return buffer;
+    }
+    void ShowPointer(bool redraw) {
+        ARect area;
+        {
+            std::lock_guard lock(viewMutex);
+            if (layer && generation != view.generation) HidePointer();
+            if (!view.Ready() || screenWidth < 1 || screenHeight < 1) return;
+            if (!layer) {
+                ASurfaceControl *control = ASurfaceControl_createFromWindow(view.window, "VEXA pointer");
+                if (!control) return;
+                layer = std::make_shared<Layer>(control);
+                generation = view.generation;
+            }
+            area = view.area;
+        }
+        AHardwareBuffer *buffer = nullptr;
+        if ((redraw || !drawn) && !(buffer = PointerPicture())) return;
+        const float scaleX = float(area.right - area.left) / screenWidth, scaleY = float(area.bottom - area.top) / screenHeight;
+        {
+            Transaction transaction;
+            if (buffer) {
+                ASurfaceTransaction_setBuffer(transaction.raw, layer->control, buffer, -1);
+                setTransform(transaction.raw, layer->control, ANATIVEWINDOW_TRANSFORM_ROTATE_270);
+                ASurfaceTransaction_setBufferTransparency(transaction.raw, layer->control, ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT);
+                ASurfaceTransaction_setZOrder(transaction.raw, layer->control, kPointerLevel);
+                ASurfaceTransaction_setVisibility(transaction.raw, layer->control, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+            }
+            setPosition(transaction.raw, layer->control, area.left + int((pointer.x - pointer.hotX) * scaleX), area.top + int((pointer.y - pointer.hotY) * scaleY));
+            setScale(transaction.raw, layer->control, scaleX, scaleY);
+        }
+        if (buffer) AHardwareBuffer_release(buffer); // the compositor holds what it shows
+        drawn = true;
+    }
+
+    bool FindWindows(std::string &error) {
+        std::vector<std::pair<uint32_t, std::shared_ptr<Mailbox>>> all;
+        {
+            std::lock_guard lock(viewMutex);
+            for (const auto &[id, game] : games) if (auto mailbox = game.mailbox.lock()) all.emplace_back(game.window, std::move(mailbox));
+        }
+        for (const auto &[window, mailbox] : all) {
+            Place place;
+            if (!x.Find(window, place, error)) return false;
+            if (place.screenWidth) screenWidth = place.screenWidth, screenHeight = place.screenHeight;
+            std::lock_guard lock(mailbox->mutex);
+            if (mailbox->found && mailbox->place == place) continue;
+            mailbox->place = std::move(place);
+            mailbox->found = true;
+            mailbox->Wake();
+        }
+        return true;
+    }
+
+    void Work() {
+        std::string error;
+        bool connected = false;
+        Clock::time_point activeUntil{}, nextWindows{};
+        ARect placed{};
+        while (!stopped) {
+            bool any, showing = false;
+            std::chrono::microseconds refresh;
+            bool moved;
+            {
+                std::lock_guard lock(viewMutex);
+                any = !games.empty();
+                for (const auto &[id, game] : games) showing |= game.showing;
+                refresh = std::chrono::microseconds(int(1000000 / (view.rate >= 30 ? view.rate : 60)));
+                moved = generation != view.generation || std::memcmp(&placed, &view.area, sizeof placed);
+                placed = view.area;
+            }
+            int wait = -1;
+            if (any) {
+                bool good = connected || (connected = x.Connect(socket, error));
+                const auto now = Clock::now();
+                const bool active = now < activeUntil;
+                // A new game waits for its place: it woke this up.
+                if (good && (now >= nextWindows || Fresh())) {
+                    good = FindWindows(error);
+                    nextWindows = now + (active ? kWindows / 3 : kWindows);
+                }
+                const auto before = std::tuple(pointer.x, pointer.y);
+                const auto image = pointer.serial;
+                if (good && showing) good = x.ReadPointer(pointer, error);
+                if (!good) {
+                    // The games stay where they were.
+                    Log("the X server does not answer: %s", error.c_str());
+                    x.Disconnect();
+                    connected = false;
+                    pointer = {};
+                    HidePointer();
+                    wait = 500;
+                } else if (!showing) {
+                    HidePointer();
+                    wait = int(kRest.count());
+                } else {
+                    const bool changed = image != pointer.serial;
+                    moved |= before != std::tuple(pointer.x, pointer.y);
+                    if (!pointer.visible) HidePointer();
+                    else if (moved || changed || !drawn) ShowPointer(changed);
+                    if (pointer.visible && (moved || changed)) activeUntil = now + kActive;
+                    wait = int(kRest.count());
+                    if (pointer.visible && now < activeUntil) {
+                        std::this_thread::sleep_for(refresh);
+                        wait = 0;
+                    }
+                }
+            } else HidePointer();
+            pollfd woken{event, POLLIN, 0};
+            if (poll(&woken, 1, wait) > 0 && pointer.visible) activeUntil = Clock::now() + kActive;
+            eventfd_t ignored;
+            eventfd_read(event, &ignored);
+        }
+        HidePointer();
+    }
+    static bool Fresh() {
+        std::lock_guard lock(viewMutex);
+        for (const auto &[id, game] : games)
+            if (auto mailbox = game.mailbox.lock()) {
+                std::lock_guard mail(mailbox->mutex);
+                if (!mailbox->found) return true;
+            }
+        return false;
+    }
+
+public:
+    explicit Watcher(std::string path) : socket(std::move(path)) {}
+    Watcher(const Watcher &) = delete;
+    ~Watcher() { if (event >= 0) close(event); }
+    static std::shared_ptr<Watcher> Start(std::string path) {
+        auto watcher = std::make_shared<Watcher>(std::move(path));
+        std::thread([watcher] {
+            pthread_setname_np(pthread_self(), "vexa-watcher");
+            watcher->Work();
+        }).detach();
+        return watcher;
+    }
+    void Stop() {
+        stopped = true;
+        Wake();
+    }
+    void Wake() { eventfd_write(event, 1); }
+};
+std::mutex watcherMutex;
+std::weak_ptr<Watcher> currentWatcher;
+
+// The frames of one swapchain.
+class Session {
+    // The last picture stays until the window shows another one or goes, but not longer than this.
+    static constexpr auto kLinger = 3s;
+    struct Piece {
+        LayerRef layer;
+        Area crop;
+        uint32_t serial = 0;
+        bool filled = false;
+    };
+    struct Use {
+        uint32_t index = 0;
+        int count = 0; // the layers that show it, and this session for the last one
+    };
+    struct Waiting {
+        uint32_t serial;
+        int fence;
+        Clock::time_point due;
+    };
+    int fd;
+    const std::shared_ptr<Watcher> watcher;
+    const std::shared_ptr<Mailbox> mailbox = std::make_shared<Mailbox>();
+    uint64_t id = 0;
+    uint32_t window = 0;
+    AHardwareBuffer *buffers[kDirectMaxBuffers]{};
+    int width = 0, height = 0; // of a frame as the game drew it
+    std::vector<Piece> pieces;
+    uint32_t generation = 0;
+    Place place;
+    ARect placedArea{};
+    bool moved = true; // the place changed since the layers were put there
+    std::optional<uint32_t> held; // the serial of the last frame
+    std::map<uint32_t, Use> uses;
+    std::deque<Waiting> waiting;
+    Clock::time_point lastUnseen{};
+
+    bool Reply(DirectType type, uint32_t index, uint32_t serial = 0) {
+        if (fd < 0) return true;
         DirectMessage message;
         message.type = type;
         message.index = index;
@@ -102,177 +345,244 @@ class Session {
     }
 
     bool Receive(const DirectMessage &message) {
-        if (message.index >= kDirectMaxBuffers || buffers[message.index]) return false;
+        if (message.index >= kDirectMaxBuffers || buffers[message.index] || !message.window || (window && window != message.window)) return false;
         AHardwareBuffer *buffer = nullptr;
         if (AHardwareBuffer_recvHandleFromUnixSocket(fd, &buffer) || !buffer) return false;
-        AHardwareBuffer_Desc &description = descriptions[message.index];
-        AHardwareBuffer_describe(buffer, &description);
+        buffers[message.index] = buffer;
+        AHardwareBuffer_Desc got;
+        AHardwareBuffer_describe(buffer, &got);
         // Android's compositor aborts on formats it cannot compose with the GPU, BGRA among them, and
         // the phone's whole interface goes down with it. Only the one every app uses gets there.
-        constexpr uint64_t kNeeded = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
-        if (description.format != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM || description.layers != 1 || (description.usage & kNeeded) != kNeeded) {
-            Log("refused a buffer of format %u usage 0x%llx", description.format, static_cast<unsigned long long>(description.usage));
-            AHardwareBuffer_release(buffer);
+        if (got.format != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM || got.layers != 1 || !(got.usage & AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE)) {
+            Log("refused a buffer of format %u usage 0x%llx", got.format, static_cast<unsigned long long>(got.usage));
             return false;
         }
-        buffers[message.index] = buffer;
+        // The buffers are turned (quarter_turn.h).
+        if (width && (width != int(got.height) || height != int(got.width))) return false;
+        width = int(got.height);
+        height = int(got.width);
+        if (!window) {
+            window = message.window;
+            {
+                std::lock_guard lock(viewMutex);
+                id = ++lastGame;
+                games[id] = {window, mailbox};
+            }
+            watcher->Wake();
+        }
         return Reply(DirectType::Ready, message.index);
     }
 
+    bool Drop(uint32_t serial) {
+        const auto use = uses.find(serial);
+        if (use == uses.end() || --use->second.count) return true;
+        const uint32_t index = use->second.index;
+        uses.erase(use);
+        return Reply(DirectType::Release, index, serial);
+    }
+
     bool Present(const DirectMessage &message) {
-        if (message.index >= kDirectMaxBuffers || !buffers[message.index]) return false;
-        ARect destination;
-        float rate;
-        {
-            std::lock_guard lock(viewMutex);
-            if (!view || generation != viewGeneration || target.right <= target.left || target.bottom <= target.top) return false;
-            if (!layer) {
-                ASurfaceControl *control = ASurfaceControl_createFromWindow(view, "VEXA game");
-                if (!control) return false;
-                layer = std::make_shared<Layer>(control);
-                shown = false;
-                Log("showing %ux%u directly at %d,%d-%d,%d", descriptions[message.index].width, descriptions[message.index].height,
-                    target.left, target.top, target.right, target.bottom);
-            }
-            destination = target;
-            rate = refreshRate;
-        }
-        static const auto setWithRelease = Optional<SetBufferWithRelease>("ASurfaceTransaction_setBufferWithRelease");
-        static const auto setBackPressure = Optional<SetBackPressure>("ASurfaceTransaction_setEnableBackPressure");
-        static const auto setPosition = Optional<SetPosition>("ASurfaceTransaction_setPosition");
-        static const auto setScale = Optional<SetScale>("ASurfaceTransaction_setScale");
-        static const auto setTransform = Optional<SetTransform>("ASurfaceTransaction_setBufferTransform");
-        if (!setPosition || !setScale || !setTransform) return false;
-        ASurfaceControl *control = layer->control;
-        ASurfaceTransaction *transaction = ASurfaceTransaction_create();
-        if (setWithRelease) {
-            // Without the layer: it would keep itself, and so its last buffer, alive.
-            setWithRelease(transaction, control, buffers[message.index], -1, new Released{mailbox, nullptr, message.index, message.serial, true},
-                           [](void *context, int fence) {
-                               std::unique_ptr<Released> released(static_cast<Released *>(context));
-                               released->mailbox->Push({released->index, released->serial, fence, false});
-                           });
-        } else {
-            // The buffer before this one is free once this one is on the screen.
-            ASurfaceTransaction_setBuffer(transaction, control, buffers[message.index], -1);
-            ASurfaceTransaction_setOnComplete(transaction, new Released{mailbox, layer, shownIndex, shownSerial, shown},
-                                              [](void *context, ASurfaceTransactionStats *stats) {
-                                                  std::unique_ptr<Released> released(static_cast<Released *>(context));
-                                                  const int fence = ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, released->layer->control);
-                                                  if (released->any) released->mailbox->Push({released->index, released->serial, fence, false});
-                                                  else if (fence >= 0) close(fence);
-                                              });
-        }
-        // The buffers are turned (quarter_turn.h), so their width is the frame's height.
-        const auto &size = descriptions[message.index];
-        setTransform(transaction, control, ANATIVEWINDOW_TRANSFORM_ROTATE_270);
-        setPosition(transaction, control, destination.left, destination.top);
-        setScale(transaction, control, float(destination.right - destination.left) / size.height, float(destination.bottom - destination.top) / size.width);
-        ASurfaceTransaction_setBufferTransparency(transaction, control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
-        if (!shown) {
-            ASurfaceTransaction_setZOrder(transaction, control, 1);
-            ASurfaceTransaction_setVisibility(transaction, control, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
-            if (rate > 0) ASurfaceTransaction_setFrameRate(transaction, control, rate, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT);
-            // One frame per refresh, in order, as the game's FIFO swapchain promises.
-            if (setBackPressure) setBackPressure(transaction, control, true);
-        }
-        ASurfaceTransaction_apply(transaction);
-        ASurfaceTransaction_delete(transaction);
-        shown = true;
-        shownIndex = message.index;
-        shownSerial = message.serial;
+        if (message.index >= kDirectMaxBuffers || !buffers[message.index] || uses.count(message.serial)) return false;
+        const auto before = std::exchange(held, message.serial);
+        uses[message.serial] = {message.index, 1};
+        const bool seen = Arrange();
+        if (!before) return true;
+        if (seen) return Drop(*before);
+        // Nothing else slows an unseen game down.
+        lastUnseen = std::max(Clock::now(), lastUnseen + 16ms);
+        waiting.push_back({*before, -1, lastUnseen});
         return true;
     }
 
-    void Hide(bool tell, uint32_t serial = 0) {
-        if (!layer) {
-            if (tell) mailbox->Push({0, serial, -1, true});
-            return;
+    /// Puts the last frame where the window can be seen. False when that is nowhere.
+    bool Arrange() {
+        ARect area{};
+        float rate = 0;
+        std::vector<Area> seen;
+        bool showing;
+        Transaction transaction;
+        std::vector<std::pair<LayerRef, uint32_t>> before; // for Androids that do not tell about buffers
+        const auto remove = [&](Piece &piece) {
+            ASurfaceTransaction_reparent(transaction.raw, piece.layer->control, nullptr);
+            if (piece.filled && !setWithRelease) before.emplace_back(nullptr, piece.serial);
+        };
+        {
+            std::lock_guard lock(viewMutex);
+            if (generation != view.generation) {
+                for (auto &piece : pieces) remove(piece);
+                pieces.clear();
+                generation = view.generation;
+            }
+            if (view.Ready() && held && place.screenWidth > 0 && place.screenHeight > 0 && !place.window.Empty()) seen = place.seen;
+            area = view.area;
+            rate = view.rate;
+            while (pieces.size() > seen.size()) {
+                remove(pieces.back());
+                pieces.pop_back();
+            }
+            while (pieces.size() < seen.size()) {
+                ASurfaceControl *control = ASurfaceControl_createFromWindow(view.window, "VEXA game");
+                if (!control) {
+                    seen.resize(pieces.size());
+                    break;
+                }
+                pieces.push_back({std::make_shared<Layer>(control), {}, 0, false});
+                ASurfaceTransaction_setZOrder(transaction.raw, control, int(id % kPointerLevel));
+                ASurfaceTransaction_setVisibility(transaction.raw, control, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+                if (rate > 0) ASurfaceTransaction_setFrameRate(transaction.raw, control, rate, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT);
+                // One frame per refresh, in order, as the game's FIFO swapchain promises.
+                if (setBackPressure) setBackPressure(transaction.raw, control, true);
+            }
+            auto &game = games[id];
+            showing = !pieces.empty();
+            if (game.showing != showing) {
+                game.showing = showing;
+                watcher->Wake();
+                // An older swapchain of this window may still linger.
+                for (auto &[other, older] : games)
+                    if (other < id && older.window == window) if (auto box = older.mailbox.lock()) box->Wake();
+            }
         }
-        ASurfaceTransaction *transaction = ASurfaceTransaction_create();
-        ASurfaceTransaction_setVisibility(transaction, layer->control, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
-        ASurfaceTransaction_reparent(transaction, layer->control, nullptr);
-        if (tell)
-            ASurfaceTransaction_setOnComplete(transaction, new Released{mailbox, layer, 0, serial, true},
-                                              [](void *context, ASurfaceTransactionStats *) {
-                                                  std::unique_ptr<Released> released(static_cast<Released *>(context));
-                                                  released->mailbox->Push({0, released->serial, -1, true});
-                                              });
-        ASurfaceTransaction_apply(transaction);
-        ASurfaceTransaction_delete(transaction);
-        layer.reset();
-        shown = false;
+        const float screenX = place.screenWidth > 0 ? float(area.right - area.left) / place.screenWidth : 1, screenY = place.screenHeight > 0 ? float(area.bottom - area.top) / place.screenHeight : 1;
+        const float frameX = float(place.window.right - place.window.left) / width, frameY = float(place.window.bottom - place.window.top) / height;
+        for (size_t n = 0; n < pieces.size(); ++n) {
+            Piece &piece = pieces[n];
+            ASurfaceControl *control = piece.layer->control;
+            // In pixels of the frame.
+            const Area part = seen[n].Shifted(-place.window.left, -place.window.top);
+            const Area crop{int(std::floor(part.left / frameX)), int(std::floor(part.top / frameY)), int(std::ceil(part.right / frameX)), int(std::ceil(part.bottom / frameY))};
+            if (!piece.filled || !(crop == piece.crop) || moved) {
+                setTransform(transaction.raw, control, ANATIVEWINDOW_TRANSFORM_ROTATE_270);
+                setPosition(transaction.raw, control, area.left + int(std::lround(place.window.left * screenX)), area.top + int(std::lround(place.window.top * screenY)));
+                setScale(transaction.raw, control, frameX * screenX, frameY * screenY);
+                if (setCrop) setCrop(transaction.raw, control, ARect{crop.left, crop.top, crop.right, crop.bottom});
+                piece.crop = crop;
+            }
+            if (piece.filled && piece.serial == *held) continue;
+            AHardwareBuffer *buffer = buffers[uses[*held].index];
+            ++uses[*held].count;
+            ASurfaceTransaction_setBufferTransparency(transaction.raw, control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
+            if (setWithRelease) {
+                // Without the layer: it would keep itself, and so its last buffer, alive.
+                setWithRelease(transaction.raw, control, buffer, -1, new std::pair(mailbox, *held), [](void *context, int fence) {
+                    const std::unique_ptr<std::pair<std::shared_ptr<Mailbox>, uint32_t>> done(static_cast<std::pair<std::shared_ptr<Mailbox>, uint32_t> *>(context));
+                    done->first->Free(done->second, fence);
+                });
+            } else {
+                ASurfaceTransaction_setBuffer(transaction.raw, control, buffer, -1);
+                if (piece.filled) before.emplace_back(piece.layer, piece.serial);
+            }
+            piece.serial = *held;
+            piece.filled = true;
+        }
+        moved = false;
+        if (!before.empty()) {
+            // The buffers before these are free once these are on the screen.
+            struct Done {
+                std::shared_ptr<Mailbox> mailbox;
+                std::vector<std::pair<LayerRef, uint32_t>> before;
+            };
+            ASurfaceTransaction_setOnComplete(transaction.raw, new Done{mailbox, std::move(before)}, [](void *context, ASurfaceTransactionStats *stats) {
+                const std::unique_ptr<Done> done(static_cast<Done *>(context));
+                for (const auto &[layer, serial] : done->before)
+                    done->mailbox->Free(serial, layer ? ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, layer->control) : -1);
+            });
+        }
+        return showing;
     }
 
-    // Tells the game about buffers whose last reader is done.
     bool PassOn() {
+        const auto now = Clock::now();
         for (auto item = waiting.begin(); item != waiting.end();) {
             pollfd fence{item->fence, POLLIN, 0};
-            if (item->fence >= 0 && poll(&fence, 1, 0) == 0) {
+            if (item->due > now || (item->fence >= 0 && poll(&fence, 1, 0) == 0)) {
                 ++item;
                 continue;
             }
             if (item->fence >= 0) close(item->fence);
-            const Freed done = *item;
+            const uint32_t serial = item->serial;
             item = waiting.erase(item);
-            if (!(done.hidden ? Reply(DirectType::Hidden, 0, done.serial) : Reply(DirectType::Release, done.index, done.serial))) return false;
+            if (!Drop(serial)) return false;
         }
         return true;
     }
 
-public:
-    explicit Session(int descriptor) : fd(descriptor) {}
-    ~Session() {
-        Hide(false);
-        for (const auto &item : waiting) if (item.fence >= 0) close(item.fence);
-        for (auto *buffer : buffers) if (buffer) AHardwareBuffer_release(buffer);
-        close(fd);
-    }
-
-    bool Attach() {
+    /// Whether a newer swapchain shows the window.
+    bool Replaced() const {
         std::lock_guard lock(viewMutex);
-        if (!view || !viewTurned || mailbox->event < 0) {
-            Log("refused a game: %s", !view ? "no view" : "the display is upright");
-            return false;
-        }
-        generation = viewGeneration;
-        for (auto &slot : active) if (slot.expired()) {
-            slot = mailbox;
-            return true;
-        }
+        for (const auto &[other, game] : games) if (other > id && game.window == window && game.showing) return true;
         return false;
     }
 
+public:
+    Session(int descriptor, std::shared_ptr<Watcher> w) : fd(descriptor), watcher(std::move(w)) {}
+    ~Session() {
+        {
+            Transaction transaction;
+            for (auto &piece : pieces) ASurfaceTransaction_reparent(transaction.raw, piece.layer->control, nullptr);
+        }
+        {
+            std::lock_guard lock(viewMutex);
+            games.erase(id);
+        }
+        watcher->Wake();
+        for (const auto &item : waiting) if (item.fence >= 0) close(item.fence);
+        for (auto *buffer : buffers) if (buffer) AHardwareBuffer_release(buffer);
+        if (fd >= 0) close(fd);
+    }
+
     void Run() {
+        if (mailbox->event < 0 || !setPosition || !setScale || !setTransform) return;
+        std::optional<Clock::time_point> end;
+        const auto finish = [&] {
+            close(fd);
+            fd = -1;
+            end = Clock::now() + kLinger;
+        };
         for (;;) {
-            std::vector<pollfd> watched{{fd, POLLIN, 0}, {mailbox->event, POLLIN, 0}};
-            for (const auto &item : waiting) if (item.fence >= 0) watched.push_back({item.fence, POLLIN, 0});
-            if (poll(watched.data(), watched.size(), -1) < 0 && errno != EINTR) return;
+            if (end && (Clock::now() >= *end || pieces.empty() || Replaced())) return;
+            std::vector<pollfd> watched{{fd, POLLIN, 0}, {mailbox->event, POLLIN, 0}}; // poll ignores a negative descriptor
+            auto until = end.value_or(Clock::now() + 1h);
+            for (const auto &item : waiting) {
+                if (item.fence >= 0) watched.push_back({item.fence, POLLIN, 0});
+                else until = std::min(until, item.due);
+            }
+            const auto left = std::chrono::ceil<std::chrono::milliseconds>(until - Clock::now()).count();
+            if (poll(watched.data(), watched.size(), int(std::max<int64_t>(left, 0))) < 0 && errno != EINTR) return;
+            bool arrange = false;
             if (watched[1].revents) {
                 eventfd_t ignored;
                 eventfd_read(mailbox->event, &ignored);
                 std::lock_guard lock(mailbox->mutex);
-                waiting.insert(waiting.end(), mailbox->freed.begin(), mailbox->freed.end());
+                for (const auto &item : mailbox->freed) waiting.push_back({item.serial, item.fence, {}});
                 mailbox->freed.clear();
+                if (!(place == mailbox->place)) place = mailbox->place, arrange = true;
             }
             {
                 std::lock_guard lock(viewMutex);
-                if (generation != viewGeneration) return;
+                arrange |= generation != view.generation || std::memcmp(&placedArea, &view.area, sizeof placedArea);
+                placedArea = view.area;
             }
-            if (!PassOn()) return;
-            if (!watched[0].revents) continue;
+            if (arrange && window) {
+                moved = true;
+                if (Arrange() && !place.seen.empty())
+                    Log("window %x: %dx%d frames at %d,%d-%d,%d of %dx%d, %zu part(s)", window, width, height, place.window.left, place.window.top,
+                        place.window.right, place.window.bottom, place.screenWidth, place.screenHeight, place.seen.size());
+            }
+            if (!PassOn()) {
+                finish();
+                continue;
+            }
+            if (fd < 0 || !watched[0].revents) continue;
             DirectMessage message;
-            if (recv(fd, &message, sizeof message, MSG_WAITALL) != static_cast<ssize_t>(sizeof message) || message.magic != DirectMessage::kMagic) return;
-            bool good = false;
-            if (message.type == DirectType::Buffer) good = Receive(message);
-            else if (message.type == DirectType::Present) good = Present(message);
-            else if (message.type == DirectType::Hide) Hide(true, message.serial), good = true;
-            if (!good) return;
+            bool good = recv(fd, &message, sizeof message, MSG_WAITALL) == static_cast<ssize_t>(sizeof message) && message.magic == DirectMessage::kMagic;
+            if (good) good = message.type == DirectType::Buffer ? Receive(message) : message.type == DirectType::Present && Present(message);
+            if (!good) finish();
         }
     }
 };
 
-void Serve(int listener) {
+void Serve(int listener, std::shared_ptr<Watcher> watcher) {
     for (;;) {
         const int client = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
         if (client < 0) {
@@ -290,13 +600,13 @@ void Serve(int listener) {
         const timeval limit{2, 0};
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
         setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
-        std::thread([client] {
+        std::thread([client, watcher] {
             pthread_setname_np(pthread_self(), "vexa-direct");
-            Session session(client);
-            if (session.Attach()) session.Run();
+            Session(client, watcher).Run();
         }).detach();
     }
     close(listener);
+    watcher->Stop();
 }
 } // namespace
 
@@ -317,8 +627,22 @@ extern "C" JNIEXPORT jint JNICALL Java_com_critical_vexaemulator_x11_DirectDispl
         close(listener);
         return -1;
     }
-    std::thread(Serve, listener).detach();
+    // The X server's own socket has the same name without the ending.
+    std::string server = address.sun_path;
+    server.resize(server.rfind('.'));
+    auto watcher = Watcher::Start(std::move(server));
+    {
+        std::lock_guard lock(watcherMutex);
+        currentWatcher = watcher;
+    }
+    std::thread(Serve, listener, std::move(watcher)).detach();
     return listener;
+}
+
+// Input is on its way to the X server.
+extern "C" JNIEXPORT void JNICALL Java_com_critical_vexaemulator_x11_DirectDisplay_nativePointerMoved(JNIEnv *, jobject) {
+    std::lock_guard lock(watcherMutex);
+    if (auto watcher = currentWatcher.lock()) watcher->Wake();
 }
 
 // Ends the accept loop, which closes the listener.
@@ -326,18 +650,17 @@ extern "C" JNIEXPORT void JNICALL Java_com_critical_vexaemulator_x11_DirectDispl
     shutdown(listener, SHUT_RDWR);
 }
 
-extern "C" JNIEXPORT void JNICALL Java_com_critical_vexaemulator_x11_DirectDisplay_nativeSetView(JNIEnv *env, jobject, jobject surface, jint left, jint top, jint right, jint bottom, jfloat rate, jboolean turned) {
+extern "C" JNIEXPORT void JNICALL Java_com_critical_vexaemulator_x11_DirectDisplay_nativeSetView(JNIEnv *env, jobject, jobject surface, jint left, jint top, jint right, jint bottom, jfloat rate) {
     ANativeWindow *window = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
     std::lock_guard lock(viewMutex);
-    target = {left, top, right, bottom};
-    refreshRate = rate;
-    viewTurned = turned;
-    if (window == view) {
+    view.area = {left, top, right, bottom};
+    view.rate = rate;
+    if (window == view.window) {
         if (window) ANativeWindow_release(window);
-        return;
+    } else {
+        if (view.window) ANativeWindow_release(view.window);
+        view.window = window;
+        ++view.generation;
     }
-    if (view) ANativeWindow_release(view);
-    view = window;
-    ++viewGeneration;
-    for (auto &slot : active) if (auto mailbox = slot.lock()) mailbox->Wake();
+    for (auto &[id, game] : games) if (auto mailbox = game.mailbox.lock()) mailbox->Wake();
 }

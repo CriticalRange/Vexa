@@ -4,20 +4,15 @@
 #include <cassert>
 #include <future>
 #include <poll.h>
-#include <unordered_set>
 #include "../../app/src/main/cpp/x11/vulkan_wsi.cpp"
 
 using namespace std::chrono_literals;
-static std::atomic<int> driverActive{}, driverMax{}, sent{}, checkedPresents{}, deviceIdles{};
-static std::atomic<bool> gpuBlocked{}, autoIdle{true}, queueWaiting{}, releaseQueue{};
+static std::atomic<int> driverActive{}, driverMax{}, sent{}, deviceIdles{};
+static std::atomic<bool> gpuBlocked{}, autoFree{true}, queueWaiting{}, releaseQueue{};
 static std::atomic<bool> failNextSubmit{};
 static std::atomic<unsigned> failAfter{}, semaphoreSignals{}, semaphoreWaits{};
 static VkFence blockedFence{};
-static std::mutex sentMutex;
-static std::unordered_set<uint32_t> sentPixmaps;
-static bool captureTransport{};
-static unsigned transportCopies{}, transportBlits{};
-static std::vector<VkImageMemoryBarrier> transportBarriers;
+static std::vector<VkImageMemoryBarrier> barriersSeen;
 
 static bool storageFormatSupport = true;
 static bool timestampAvailable = true;
@@ -36,27 +31,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetQueryPoolResults(VkDevice, VkQueryPool, uint
   ++timestampReads;
   return timestampAvailable ? VK_SUCCESS : VK_NOT_READY;
 }
-VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandBuffer(VkCommandBuffer, VkCommandBufferResetFlags) { return VK_SUCCESS; }
+VKAPI_ATTR VkResult VKAPI_CALL vkAllocateCommandBuffers(VkDevice, const VkCommandBufferAllocateInfo*, VkCommandBuffer* out) { *out = {}; return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(VkCommandBuffer, const VkCommandBufferBeginInfo*) { return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkEndCommandBuffer(VkCommandBuffer) { return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags,
     VkDependencyFlags, uint32_t, const VkMemoryBarrier*, uint32_t, const VkBufferMemoryBarrier*, uint32_t count, const VkImageMemoryBarrier* barriers) {
-  if (captureTransport) transportBarriers.insert(transportBarriers.end(), barriers, barriers + count);
-}
-VKAPI_ATTR void VKAPI_CALL vkCmdCopyImage(VkCommandBuffer, VkImage source, VkImageLayout sourceLayout,
-    VkImage destination, VkImageLayout destinationLayout, uint32_t count, const VkImageCopy* regions) {
-  assert(captureTransport && source == Handle<VkImage>((void*)8001) && destination == Handle<VkImage>((void*)8003));
-  assert(sourceLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL && destinationLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-  assert(count == 1 && regions[0].extent.width == 640 && regions[0].extent.height == 360);
-  ++transportCopies;
-}
-VKAPI_ATTR void VKAPI_CALL vkCmdBlitImage(VkCommandBuffer, VkImage source, VkImageLayout sourceLayout,
-    VkImage destination, VkImageLayout destinationLayout, uint32_t count, const VkImageBlit* regions, VkFilter filter) {
-  assert(captureTransport && (source == Handle<VkImage>((void*)8001) || source == Handle<VkImage>((void*)8003)));
-  assert(destination == Handle<VkImage>((void*)8002) && filter == VK_FILTER_NEAREST);
-  assert(sourceLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL && destinationLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-  assert(count == 1 && regions[0].srcOffsets[1].x == 640 && regions[0].dstOffsets[1].y == 360);
-  ++transportBlits;
+  barriersSeen.insert(barriersSeen.end(), barriers, barriers + count);
 }
 VKAPI_ATTR VkResult VKAPI_CALL vkResetFences(VkDevice, uint32_t, const VkFence*) { return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice, uint32_t count, const VkFence* fences, VkBool32, uint64_t timeout) {
@@ -91,27 +71,23 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyImage(VkDevice, VkImage, const VkAllocationC
 }
 
 namespace Vexa::X11 {
-struct PresentConnection::Impl {};
-PresentConnection::PresentConnection() : impl_(std::make_unique<Impl>()) {}
-PresentConnection::~PresentConnection() = default;
-bool PresentConnection::Connect(const std::string&, std::string&) { return true; }
-bool PresentConnection::GetWindowSize(uint32_t, uint32_t &w, uint32_t &h, std::string&) { w=1280; h=720; return true; }
-bool PresentConnection::ImportHardwareBuffer(uint32_t, uint32_t, uint32_t, AHardwareBuffer*, uint32_t&, std::string&) { return false; }
-bool PresentConnection::Present(uint32_t, uint32_t, uint32_t, std::string&) { ++checkedPresents; return true; }
-bool PresentConnection::QueuePresent(uint32_t, uint32_t pixmap, uint32_t, std::string&) {
-  std::lock_guard lock(sentMutex); sentPixmaps.insert(pixmap); ++sent; return true;
-}
-bool PresentConnection::PollEvents(uint64_t timeout, int wakeFd, std::string&) {
-  pollfd fd{wakeFd, POLLIN, 0}; poll(&fd, 1, timeout ? 5 : 0); return true;
-}
-bool PresentConnection::IsIdle(uint32_t pixmap) {
-  std::lock_guard lock(sentMutex); return autoIdle && sentPixmaps.count(pixmap);
-}
-bool PresentConnection::WaitIdle(uint32_t, uint64_t, std::string&) { return true; }
-bool PresentConnection::FreePixmap(uint32_t, std::string&) { return true; }
-void PresentConnection::Disconnect() {}
+struct Client::Impl {};
+Client::Client() : impl_(std::make_unique<Impl>()) {}
+Client::~Client() = default;
+bool Client::Connect(const std::string&, std::string&) { return true; }
+bool Client::GetWindowSize(uint32_t, uint32_t &w, uint32_t &h, std::string&) { w=1280; h=720; return true; }
+// Here a frame stays on the screen until autoFree.
+void DirectPresenter::Use(uint32_t, uint32_t, uint32_t, std::vector<AHardwareBuffer *>) {}
+void DirectPresenter::Present(uint32_t index, uint32_t serial) { shown_.emplace_back(index, serial); ++sent; }
+DirectPresenter::Frames DirectPresenter::Collect() { return autoFree ? std::exchange(shown_, {}) : Frames{}; }
+DirectPresenter::Clock::duration DirectPresenter::Timeout() const { return 5ms; }
+void DirectPresenter::Close() {}
+bool QuarterTurn::Create(VkDevice, Loader, uint32_t, uint32_t, uint32_t, VkFormat) { return true; }
+bool QuarterTurn::Record(VkCommandBuffer, VkImage from, VkImage to) { return from != to; }
+void QuarterTurn::Destroy() {}
 }
 
+extern "C" void Vexa_FrameShown() {}
 static uintptr_t nextHandle = 100;
 static auto MakeChain(bool worker = false) {
   auto s = std::make_shared<Swapchain>();
@@ -119,10 +95,8 @@ static auto MakeChain(bool worker = false) {
   s->wakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   for (unsigned n = 0; n < 2; ++n) {
     s->images.emplace_back(); auto &i = s->images.back();
-    i.pixmap = ++nextHandle;
     i.presentFence = std::make_shared<PresentFence>(); i.presentFence->device = s->device;
     i.presentFence->fence = Handle<VkFence>((void*)++nextHandle);
-    i.acquireFence = Handle<VkFence>((void*)++nextHandle);
   }
   const auto handle = Handle<VkSwapchainKHR>(s.get());
   { std::lock_guard lock(mutex); chains[handle] = s; }
@@ -196,31 +170,13 @@ int main() {
     puts("PASS storage capability follows native format support");
   }
   {
-    Swapchain copy; copy.family = 3;
-    Image image; image.image = Handle<VkImage>((void*)8001);
-    image.transportImage = Handle<VkImage>((void*)8002); image.extent = {640,360,1};
-    captureTransport = true;
-    assert(Ownership(copy,image,true) == VK_SUCCESS);
-    assert(transportBarriers.size() == 1 && transportBarriers[0].image == image.transportImage);
-    assert(transportBarriers[0].srcQueueFamilyIndex == VK_QUEUE_FAMILY_FOREIGN_EXT);
-    transportBarriers.clear();
-    assert(Ownership(copy,image,false) == VK_SUCCESS && transportCopies == 0 && transportBlits == 1);
-    assert(transportBarriers.size() == 4);
-    assert(transportBarriers[0].image == image.image && transportBarriers[0].dstAccessMask == VK_ACCESS_TRANSFER_READ_BIT);
-    assert(transportBarriers[1].image == image.transportImage && transportBarriers[1].dstAccessMask == VK_ACCESS_TRANSFER_WRITE_BIT);
-    assert(transportBarriers[2].newLayout == VK_IMAGE_LAYOUT_GENERAL && transportBarriers[2].dstQueueFamilyIndex == VK_QUEUE_FAMILY_IGNORED);
-    assert(transportBarriers[3].newLayout == VK_IMAGE_LAYOUT_GENERAL && transportBarriers[3].dstQueueFamilyIndex == VK_QUEUE_FAMILY_FOREIGN_EXT);
-    image.unormImage = Handle<VkImage>((void*)8003);
-    for (unsigned pass = 0; pass < 2; ++pass) {
-      transportBarriers.clear();
-      assert(Ownership(copy,image,false) == VK_SUCCESS);
-      assert(transportCopies == pass + 1 && transportBlits == pass + 2);
-      assert(transportBarriers.size() == 7);
-      assert(transportBarriers[2].oldLayout == (pass ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED));
-      assert(transportBarriers[3].image == image.unormImage && transportBarriers[3].newLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-      assert(transportBarriers[6].newLayout == VK_IMAGE_LAYOUT_GENERAL && image.unormInitialized);
-    }
-    captureTransport = false;
+    Swapchain chain; chain.family = 3;
+    Image image; image.image = Handle<VkImage>((void*)8001); image.shownImage = Handle<VkImage>((void*)8002);
+    barriersSeen.clear();
+    assert(RecordTurn(chain, image) == VK_SUCCESS);
+    assert(barriersSeen.size() == 1 && barriersSeen[0].image == image.shownImage);
+    assert(barriersSeen[0].srcQueueFamilyIndex == 3 && barriersSeen[0].dstQueueFamilyIndex == VK_QUEUE_FAMILY_FOREIGN_EXT);
+    puts("PASS only the turned buffer is handed to the display");
   }
   // A rejected replacement still retires the old chain. Already acquired
   // images may be presented, but a blocked/new acquire must stop immediately.
@@ -293,29 +249,26 @@ int main() {
   auto submitter = std::async(std::launch::async, [&] { for (int n = 0; n < 20; ++n) Submit(sc->queue, 0, nullptr, {}); });
   for (int n = 0; n < 20; ++n) {
     uint32_t image;
-    assert(Acquire(sc->device, hc, UINT64_MAX, {}, {}, &image) == VK_SUCCESS);
+    assert(Acquire(sc->device, hc, UINT64_MAX, Handle<VkSemaphore>((void*)93), {}, &image) == VK_SUCCESS);
     std::lock_guard lock(sc->stateMutex); sc->images[image].acquired = false;
   }
   submitter.get(); assert(driverMax == 1);
   failNextSubmit = true;
-  assert(Acquire(sc->device, hc, 0, {}, {}, &index) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
-  assert(!sc->images[0].acquireSubmitted);
+  assert(Acquire(sc->device, hc, 0, Handle<VkSemaphore>((void*)93), {}, &index) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
   DestroySwapchain(sc->device, hc, nullptr);
   puts("PASS internal Acquire submit shares the guest queue gate");
-  puts("PASS failed submit after fence reset does not leave a phantom cleanup wait");
   auto [hd, sd] = MakeChain(); sd->images[1].pending = true;
-  const auto signalsBefore = semaphoreSignals.load(); failAfter = 2;
+  const auto signalsBefore = semaphoreSignals.load(); failAfter = 1;
   assert(Acquire(sd->device, hd, 0, Handle<VkSemaphore>((void*)91), Handle<VkFence>((void*)92), &index) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
-  assert(sd->images[0].acquireSubmitted && semaphoreSignals == signalsBefore);
+  assert(!sd->images[0].acquired && semaphoreSignals == signalsBefore);
   DestroySwapchain(sd->device, hd, nullptr);
-  puts("PASS failed caller-fence marker leaves caller semaphore untouched");
+  puts("PASS failed acquire leaves the caller's semaphore untouched");
 
   auto [ha, sa] = MakeChain(true); auto [hb, sb] = MakeChain(true);
-  blockedFence = sa->images[0].presentFence->fence; gpuBlocked = true; autoIdle = false;
+  blockedFence = sa->images[0].presentFence->fence; gpuBlocked = true; autoFree = false;
   PresentOne(ha, *sa); PresentOne(hb, *sb);
   Eventually([&] { std::lock_guard lock(sb->stateMutex); return sb->images[0].busy; });
   { std::lock_guard lock(sa->stateMutex); assert(sa->images[0].pending); }
-  assert(checkedPresents == 0); // WSI never uses the round-trip API.
   auto destroy = std::async(std::launch::async, [&] { DestroySwapchain(sa->device, ha, nullptr); });
   assert(destroy.wait_for(30ms) == std::future_status::timeout);
   { std::lock_guard lock(mutex);
@@ -323,10 +276,10 @@ int main() {
     for (unsigned n = 0; n < 512; ++n) chains[Handle<VkSwapchainKHR>((void*)(uintptr_t(20000 + n)))] = std::make_shared<Swapchain>();
   }
   gpuBlocked = false; Wake(*sa); destroy.get();
-  autoIdle = true; Wake(*sb);
+  autoFree = true; Wake(*sb);
   Eventually([&] { std::lock_guard lock(sb->stateMutex); return !sb->images[0].busy; });
   DestroySwapchain(sb->device, hb, nullptr);
   assert(deviceIdles == 0);
-  puts("PASS independent workers, GPU completion before send, IdleNotify reuse, no DeviceWaitIdle cleanup");
+  puts("PASS independent workers, GPU completion before send, reuse once free, no DeviceWaitIdle cleanup");
   puts("PASS DestroySwapchain drains submitted work while concurrent creation rehashes registry");
 }

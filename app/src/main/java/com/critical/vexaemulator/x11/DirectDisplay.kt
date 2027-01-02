@@ -3,7 +3,7 @@ package com.critical.vexaemulator.x11
 import android.view.Surface
 import java.io.File
 
-/** Shows a full-screen game's own buffers over the X server's view (cpp/x11/direct_display.cpp). */
+/** Shows the games' own buffers, and the pointer, over the X server's view (cpp/x11/direct_display.cpp). */
 class DirectDisplay(rootfs: File) {
     private var listener = -1
 
@@ -20,19 +20,25 @@ class DirectDisplay(rootfs: File) {
         right: Int,
         bottom: Int,
         refreshRate: Float,
-        turned: Boolean,
     ) {
-        if (listener >= 0) nativeSetView(surface, left, top, right, bottom, refreshRate, turned)
+        if (listener >= 0) nativeSetView(surface, left, top, right, bottom, refreshRate)
+    }
+
+    /** Input went to the X server, so the pointer shown over the game may move. */
+    fun pointerMoved() {
+        if (listener >= 0) nativePointerMoved()
     }
 
     fun close() {
         if (listener < 0) return
-        nativeSetView(null, 0, 0, 0, 0, 0f, false)
+        nativeSetView(null, 0, 0, 0, 0, 0f)
         nativeStop(listener)
         listener = -1
     }
 
     private external fun nativeListen(path: String): Int
+
+    private external fun nativePointerMoved()
 
     private external fun nativeStop(listener: Int)
 
@@ -43,7 +49,6 @@ class DirectDisplay(rootfs: File) {
         right: Int,
         bottom: Int,
         refreshRate: Float,
-        turned: Boolean,
     )
 
     private companion object {

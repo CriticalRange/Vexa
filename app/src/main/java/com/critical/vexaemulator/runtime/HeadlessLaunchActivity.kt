@@ -292,9 +292,6 @@ private object HeadlessLaunch {
                 val backend = selectedBackend
                     ?: if (windows) "real-x11" else null
                 val useRealX11 = backend == "real-x11"
-                val cpuPresentFromIntent = safeIntent.getStringExtra("cpuPresent") == "1"
-                val cpuPresentFromEnv = originalRequest.launchEnv.any { it == "VEXA_X11_CPU_PRESENT=1" }
-                val cpuPresent = useRealX11 && (cpuPresentFromIntent || cpuPresentFromEnv)
                 val useVulkan = backend == "vulkan"
                 val useRenderSurface = useVulkan || backend == "gles-surface"
                 val request = if (safeIntent.getStringExtra("programId") == "megabonk") {
@@ -313,7 +310,6 @@ private object HeadlessLaunch {
                 publishGuestWindowSize(request.rootfsPath, width, height)
 
                 if (useRealX11) {
-                    Log.i(TAG, "real-x11 cpuPresent=$cpuPresent")
                     val client = HeadlessX11Client(appContext)
                     realX11 = client
                     client.start(
@@ -321,7 +317,6 @@ private object HeadlessLaunch {
                         width,
                         height,
                         safeIntent.getBooleanExtra("captureFrames", false),
-                        cpuPresent,
                     )
                 }
 
@@ -344,7 +339,6 @@ private object HeadlessLaunch {
                         "VEXA_HEADLESS",
                         "VEXA_HEADLESS_W",
                         "VEXA_HEADLESS_H",
-                        "VEXA_X11_CPU_PRESENT",
                     ) ||
                         (useRealX11 && it.substringBefore('=') in setOf(
                             "DISPLAY",
@@ -364,7 +358,6 @@ private object HeadlessLaunch {
                         add("VEXA_REAL_X11=1")
                         add("VEXA_X11_SOCKET=${File(request.rootfsPath, "tmp/.X11-unix/X0").path}")
                         if (none { it.startsWith("VEXA_X11_VULKAN=") }) add("VEXA_X11_VULKAN=1")
-                        if (cpuPresent) add("VEXA_X11_CPU_PRESENT=1")
                         add("VEXA_ROOTFS=${request.rootfsPath}")
                         add("VEXA_WORKDIR=${request.workingDirectory}")
                     }

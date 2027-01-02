@@ -101,7 +101,7 @@ class ProtonSession(
         check(!released && !xBound) { "X11 session already started or released" }
         this.rootfs = rootfs
         val intent = Intent(context, RealX11Service::class.java)
-        // The X server presents every Proton frame; keep it in the client's (top-app) group.
+        // Input and windows go through the X server; keep it in the client's (top-app) group.
         xBound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
         if (!xBound) onFailed("Cannot bind X11 service")
     }
@@ -158,6 +158,7 @@ class ProtonSession(
             val display = DirectDisplay(installed)
             direct = display
             view.setSurfaceListener(display::show)
+            view.setPointerListener(display::pointerMoved)
         }
         rendererReady = true
         view.requestFocus()

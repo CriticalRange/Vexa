@@ -213,20 +213,29 @@ from the game, where there is a gap after every 2 to 11 objects. The version in 
 
 ### Frames without the X server
 
-The X server draws each finished frame once more, at the full size of the phone's screen, and that costs
-half a CPU core. While a game's window fills the X screen exactly, no other window is over it and the
-pointer is invisible, its frames go to Android's compositor instead (`x11/direct_present.h`), as a layer
-over the X server's view (`x11/direct_display.cpp`, in the activity). This is checked twice a second;
-otherwise the X server draws as before. The log names the route and the reason: `frames go straight to the
-display` or `frames go through the X server: ...`. `VEXA_DIRECT_PRESENT=0` in a game's environment turns it
-off. OpenGL games take the same two ways (`x11/gl_present.cpp`).
+The X server owns the windows, the pointer and the input. It never gets a game's frames: drawing each one
+once more, at the full size of the phone's screen, cost half a CPU core. All Vulkan, DXVK and OpenGL games
+send their buffers to the activity (`x11/direct_present.h`, `x11/vulkan_wsi.cpp`, `x11/gl_present.cpp`),
+which hands them to Android's compositor as layers over the X server's view (`x11/direct_display.cpp`).
+There is no other way and no switch.
+
+One thread of the activity asks the X server ten times a second where each game's window is and which
+windows are in front of it, and follows the pointer, which has a layer of its own. A game's layer is
+stretched to its window; where something covers it, only the rest is shown, as several cropped layers of
+the same buffer. What windows draw without Vulkan or OpenGL still comes from the X server's view below. A
+window in front with transparent parts shows that view through them, not the game.
+
+Without the view (the app is in the background, or the headless launcher runs the game) frames are dropped
+at about 60 per second and the game runs on. The headless launcher's screenshots therefore lack the game.
+The log says `frames go straight to the display`, `the game view went away` or `nobody shows the frames
+yet`; logcat's `VexaDirect` has the window's place.
 
 What the phone (Mali-G720, MT6989, Android 16) taught, and the code relies on:
 
 - **Only RGBA buffers.** SurfaceFlinger aborts when it composes a `HAL_PIXEL_FORMAT_BGRA_8888` buffer with
   the GPU (`Unable to generate SkImage`) and takes the phone's whole interface down. The activity refuses
   every other format. On Arm GPUs `vulkan_wsi.cpp` lists `R8G8B8A8_UNORM` first and our DXVK takes the
-  first of the two 8-bit orders; games that still choose BGRA keep using the X server.
+  first of the two 8-bit orders; a game that chooses BGRA or sRGB gets it, and the turning converts it.
 - **Turned buffers.** The panel is upright, and the display hardware turned a landscape layer only 64 times
   a second whatever its size. The GPU turns the frame at the game's resolution (`x11/quarter_turn.cpp`),
   and then 144 Hz is reached. That small pass is the one copy left.
@@ -235,6 +244,20 @@ What the phone (Mali-G720, MT6989, Android 16) taught, and the code relies on:
 Dead Cells, standing in the first room at 1280x720 with the phone at 39 C: 139 FPS and 96% of the frames one
 refresh after the last one, against 110-121 FPS and 71-82% through the X server. The VEXA process itself
 fell from 49% to 12% of a core.
+
+Direct only, measured on 2027-01-02 in the menus at 1280x720 with the pointer visible, 38-40 C:
+
+| Game | FPS | Frames on time |
+|---|---|---|
+| Brotato (OpenGL) | 143.9 | 99.5% |
+| Brotato after six times Home and back | 143.7 | 99.4% |
+| Dead Cells for Windows (Steam's client) | 143.6 | 99.4% |
+| The same, a window over a corner of it | 142.4 | 98.8% |
+| The same, left windowed and partly off the screen | 142.9 | 98.8% |
+| Megabonk | 50-58, less the warmer the phone | |
+
+Pressing A during Dead Cells' logos leaves it windowed, 23 pixels too low. That is the window's real place
+on the X screen, not the display's doing. Dead Cells for Linux draws on a surface of its own, without X.
 
 ### Performance overlay
 

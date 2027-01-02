@@ -1,6 +1,6 @@
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include "vulkan_wsi.h"
-#include "x11_present.h"
+#include "x11_client.h"
 #include "performance_hints.h"
 #include "../runtime/frame_counter.h"
 #include "direct_present.h"
@@ -22,7 +22,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <sys/epoll.h>
+#include <poll.h>
 #include <sys/eventfd.h>
 #include <thread>
 #include <tuple>
@@ -32,7 +32,6 @@
 #include <vector>
 #include <vulkan/vulkan.h>
 #include "present_result.h"
-#include "ownership_command_cache.h"
 #include <unistd.h>
 
 namespace {
@@ -55,41 +54,18 @@ struct PresentFence {
   VkFence fence{};
   ~PresentFence();
 };
+// The game's own image, and the buffer Android shows: the frame turned to the panel's direction.
 struct Image {
   VkImage image{};
   VkDeviceMemory memory{};
-  // Some Android ICDs expose a BGRA AHB as RGBA to Vulkan. Keep the guest's
-  // BGRA image and convert into the separately imported transport image.
-  VkImage transportImage{};
-  VkDeviceMemory transportMemory{};
-  VkImage unormImage{}; // sRGB bit-preserving staging before channel conversion.
-  VkDeviceMemory unormMemory{};
-  bool unormInitialized = false;
-  // Command buffers are reusable after their existing completion/IdleNotify
-  // contract. First-use layouts need one different recording, never a weaker barrier.
-  Vexa::X11::OwnershipCommandCache ownershipCache;
-  VkExtent3D extent{};
-  AHardwareBuffer *buffer{};
-  // What Android shows when it can do without the X server: the frame turned to the panel's
-  // direction. Then `buffer` gets no copy.
   AHardwareBuffer *shown{};
   VkImage shownImage{};
   VkDeviceMemory shownMemory{};
-  VkCommandBuffer directCommand{};
-  bool forDirect = false; // the submitted frame has no copy for the X server
-  // The X server reads `buffer`. It keeps the last frame it was given until it gets another one,
-  // so while Android shows the frames this must not hold up `image`, which it never sees.
-  bool withX = false;
-  uint32_t pixmap{};
-  // busy: X11 or Android may still read it. direct: Android may, since the present `serial`.
-  bool acquired = false, busy = false, initialized = false, direct = false;
+  VkCommandBuffer turnCommand{};
+  // pending: until the GPU has turned the frame. busy: until Android no longer reads it.
+  bool acquired = false, pending = false, busy = false;
   uint32_t serial = 0;
-  // In flight between caller-side submission and X11 accepting the pixmap.
-  bool pending = false;
   std::shared_ptr<PresentFence> presentFence;
-  VkFence acquireFence{};
-  bool acquireSubmitted = false;
-  VkCommandBuffer acquireCommand{}, releaseCommand{};
   VkQueryPool releaseQueries{};
 };
 struct CpuProfileSample {
@@ -112,7 +88,6 @@ struct Swapchain {
   // Terminal failures stay latched until this swapchain is destroyed.
   VkResult deferredError = VK_SUCCESS;
   bool destroyed = false;
-  bool direct = false; // New frames skip the copy for the X server; set by the worker.
   bool retired = false; // Replacement forbids acquires, not outstanding presents.
   std::mutex stateMutex;
   std::condition_variable changed;
@@ -127,7 +102,7 @@ struct Swapchain {
   std::thread worker;
   int wakeFd = -1;
   ~Swapchain() { if (wakeFd >= 0) close(wakeFd); }
-  Vexa::X11::PresentConnection connection;
+  Vexa::X11::DirectPresenter presenter; // the worker's own
   std::vector<Image> images;
 };
 std::mutex mutex;
@@ -974,189 +949,14 @@ void ReadReleaseProfile(Swapchain& s, Image& image) {
   s.gpuProfileTotalUs += us;
   s.gpuProfileMaxUs = std::max(s.gpuProfileMaxUs, us);
   if (++s.gpuProfileSamples == 120) {
-    WsiLog("[VEXA][GPU-PROFILE] scope=wsi-release samples=%u meanUs=%.3f maxUs=%.3f transport=%s extent=%ux%u source=gpu-timestamp\n",
+    WsiLog("[VEXA][GPU-PROFILE] scope=wsi-release samples=%u meanUs=%.3f maxUs=%.3f source=gpu-timestamp\n",
         s.gpuProfileSamples, s.gpuProfileTotalUs / s.gpuProfileSamples,
-        s.gpuProfileMaxUs, image.transportImage ? "bgra-rgba-blit" : "ownership",
-        image.extent.width, image.extent.height);
+        s.gpuProfileMaxUs);
     s.gpuProfileSamples = 0;
     s.gpuProfileTotalUs = s.gpuProfileMaxUs = 0;
   }
 }
-// Decides, for the worker alone, whether frames go to Android directly (direct_present.h) or
-// through the X server, which draws everything else on the screen.
-VkResult Ownership(Swapchain &s, Image &i, bool acquire);
-class DirectRoute {
-  using Clock = std::chrono::steady_clock;
-  static constexpr auto kCheckEvery = std::chrono::milliseconds(500);
-  static constexpr auto kRetryEvery = std::chrono::seconds(2);
-  // The X server needs a moment to draw the frame that replaces the layer.
-  static constexpr auto kHideAfter = std::chrono::milliseconds(50);
-  Swapchain &s;
-  const std::string path = Vexa::X11::DirectPresenter::SocketPath();
-  Vexa::X11::DirectPresenter presenter;
-  // Questions have a connection of their own: an answer must not wait for, or break, the frames'.
-  Vexa::X11::PresentConnection probe;
-  bool probing = false, direct = false, hiding = false;
-  const bool able = !s.images.empty() && std::all_of(s.images.begin(), s.images.end(), [](const Image &i) { return i.shown; });
-  VkFence copied{};
-  Clock::time_point nextCheck{}, hideAt{};
-  uint32_t last = 0;
-  const char *told = "";
-
-  void Tell(const char *reason) {
-    if (reason == told) return;
-    told = reason;
-    if (reason) WsiLog("[VEXA][X11-WSI] frames go through the X server: %s\n", reason);
-    else WsiLog("[VEXA][X11-WSI] frames go straight to the display\n");
-  }
-  void Choose(bool straight) {
-    direct = straight;
-    std::lock_guard lock(s.stateMutex);
-    s.direct = straight;
-  }
-  void FreeAll() {
-    std::lock_guard lock(s.stateMutex);
-    for (auto &i : s.images) i.direct = false;
-  }
-  const char *Obstacle() {
-    if (presenter.Fd() < 0) {
-      std::vector<AHardwareBuffer *> buffers;
-      for (auto &i : s.images) buffers.push_back(i.shown);
-      if (!presenter.Open(path, buffers, s.images[0].extent.width, s.images[0].extent.height)) {
-        nextCheck = Clock::now() + kRetryEvery;
-        return "the game view is not ready";
-      }
-      epoll_event wanted{EPOLLIN, {}};
-      epoll_ctl(wake, EPOLL_CTL_ADD, presenter.Fd(), &wanted);
-    }
-    std::string error;
-    const char *reason = nullptr;
-    if (!probing && !(probing = probe.Connect("", error))) return "the X server does not answer";
-    if (!probe.FillsScreen(s.window, s.images[0].extent.width, s.images[0].extent.height, reason, error)) {
-      WsiLog("[VEXA][X11-WSI] screen check failed: %s\n", error.c_str());
-      probing = false;
-      nextCheck = Clock::now() + kRetryEvery;
-      return "the X server does not answer";
-    }
-    return reason;
-  }
-  // The frame on the screen moves to the X server, so that it stays when the layer goes.
-  void Leave() {
-    if (!direct) return;
-    Choose(false);
-    auto &image = s.images[last];
-    std::string error;
-    bool held;
-    {
-      std::lock_guard lock(s.stateMutex);
-      held = image.direct; // otherwise the game may be drawing into it again
-    }
-    if (held && s.connection.IsIdle(image.pixmap) && CopyForX(last) && s.connection.QueuePresent(s.window, image.pixmap, image.serial, error)) {
-      std::lock_guard lock(s.stateMutex);
-      image.busy = image.withX = true;
-    }
-    hiding = presenter.Fd() >= 0;
-    hideAt = Clock::now() + kHideAfter;
-  }
-  void Lost() {
-    presenter.Close();
-    nextCheck = Clock::now() + kRetryEvery;
-    Leave();
-    hiding = false;
-    FreeAll();
-    Tell("the game view went away");
-  }
-
-public:
-  int wake = epoll_create1(EPOLL_CLOEXEC); // the swapchain's wake-ups and the presenter's messages
-  explicit DirectRoute(Swapchain &chain) : s(chain) {
-    epoll_event wanted{EPOLLIN, {}};
-    if (wake >= 0) epoll_ctl(wake, EPOLL_CTL_ADD, s.wakeFd, &wanted);
-  }
-  ~DirectRoute() {
-    if (copied) FN(vkDestroyFence)(s.device, copied, nullptr);
-    if (wake >= 0) close(wake);
-  }
-  // Makes the copy a frame for Android went without.
-  bool CopyForX(uint32_t index) {
-    auto &image = s.images[index];
-    const VkFenceCreateInfo fresh{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
-    if (!copied && FN(vkCreateFence)(s.device, &fresh, nullptr, &copied) != VK_SUCCESS) return false;
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &image.releaseCommand;
-    {
-      std::lock_guard lock(s.stateMutex);
-      if (Ownership(s, image, false) != VK_SUCCESS || FN(vkResetFences)(s.device, 1, &copied) != VK_SUCCESS) return false;
-    }
-    if (Submit(s.queue, 1, &submit, copied) != VK_SUCCESS) return false;
-    return FN(vkWaitForFences)(s.device, 1, &copied, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
-  }
-  int WakeFd() const { return wake >= 0 ? wake : s.wakeFd; }
-
-  // True when Android took the frame.
-  bool Present(uint32_t index, uint32_t serial) {
-    if (!able || path.empty() || wake < 0) return false;
-    Check();
-    if (!direct || !s.images[index].forDirect) return false;
-    {
-      // Set first: the answer may come before this thread goes on.
-      std::lock_guard lock(s.stateMutex);
-      s.images[index].direct = true;
-      s.images[index].serial = serial;
-    }
-    if (presenter.Present(index, serial)) {
-      last = index;
-      return true;
-    }
-    Lost();
-    return false;
-  }
-  void Check() {
-    const auto now = Clock::now();
-    if (now < nextCheck) return;
-    nextCheck = now + kCheckEvery;
-    const char *reason = Obstacle();
-    Tell(reason);
-    if (reason) Leave();
-    else {
-      hiding = false;
-      Choose(true);
-    }
-  }
-  // Takes in what the view answered, and looks around while no frames come.
-  void Service() {
-    if (presenter.Fd() >= 0) {
-      std::vector<std::pair<uint32_t, uint32_t>> released;
-      std::optional<uint32_t> hidden;
-      const bool alive = presenter.Poll(released, hidden);
-      if (!released.empty() || hidden) {
-        std::lock_guard lock(s.stateMutex);
-        // A layer shown since then has later serials.
-        if (hidden)
-          for (auto &i : s.images)
-            if (int32_t(i.serial - *hidden) <= 0) i.direct = false;
-        for (const auto &[index, serial] : released)
-          if (index < s.images.size() && s.images[index].serial == serial) s.images[index].direct = false;
-      }
-      if (!alive) Lost();
-    }
-    if (direct) Check();
-    if (hiding && Clock::now() >= hideAt) {
-      hiding = false;
-      if (!presenter.Hide(s.images[last].serial)) Lost();
-    }
-  }
-  // How long the worker may sleep.
-  uint64_t Timeout() const {
-    if (!direct && !hiding) return UINT64_MAX;
-    const auto left = (hiding ? hideAt : nextCheck) - Clock::now();
-    return left.count() > 0 ? std::chrono::duration_cast<std::chrono::nanoseconds>(left).count() : 0;
-  }
-};
 void PresentWorker(Swapchain &s) {
-  bool connectionFailed = false;
-  DirectRoute route(s);
   for (;;) {
     uint64_t value;
     while (read(s.wakeFd, &value, sizeof(value)) == sizeof(value)) {}
@@ -1169,29 +969,17 @@ void PresentWorker(Swapchain &s) {
       if (haveJob) job = s.jobs.front();
     }
     if (haveJob) {
-      // Short bounded waits let this chain drain X events while GPU work is
+      // Short bounded waits let this chain take images back while GPU work is
       // pending. Independent swapchains have independent workers.
       VkResult r = FN(vkWaitForFences)(s.device, 1, &job.completion->fence,
                                      VK_TRUE, 1000000);
       if (r != VK_TIMEOUT) {
-        std::string error;
         if (r == VK_SUCCESS) ReadReleaseProfile(s, s.images[job.image]);
         const auto sendStart = GpuProfileEnabled() ? std::chrono::steady_clock::now()
                                                    : std::chrono::steady_clock::time_point{};
-        // Only this thread changes withX. A frame made for Android whose copy the X server still
-        // shows has nowhere to go when the layer just went away: it is left out.
-        const bool viaX = r == VK_SUCCESS && !connectionFailed &&
-            !route.Present(job.image, job.serial) &&
-            !(s.images[job.image].forDirect && (s.images[job.image].withX || !route.CopyForX(job.image)));
-        if (viaX && !s.connection.QueuePresent(s.window, s.images[job.image].pixmap,
-                                       job.serial, error)) {
-          WsiLog( "[VEXA][X11-WSI] present failed: %s\n",
-                  error.c_str());
-          connectionFailed = true;
-        }
+        if (r == VK_SUCCESS) s.presenter.Present(job.image, job.serial);
         const auto sendEnd = GpuProfileEnabled() ? std::chrono::steady_clock::now()
                                                  : std::chrono::steady_clock::time_point{};
-        if (r == VK_SUCCESS && connectionFailed) r = VK_ERROR_SURFACE_LOST_KHR;
         const VkFence guest = job.guest;
         {
           std::lock_guard lock(s.stateMutex);
@@ -1202,7 +990,7 @@ void PresentWorker(Swapchain &s) {
           }
           i.pending = false;
           i.busy = r == VK_SUCCESS;
-          if (viaX) i.withX = true;
+          i.serial = job.serial;
           if (r == VK_SUCCESS) Vexa_FrameShown();
           if (r != VK_SUCCESS) LatchError(s, r);
           s.jobs.pop_front();
@@ -1211,17 +999,16 @@ void PresentWorker(Swapchain &s) {
         if (guest && PresentSignalsFence(r)) SignalPresentFence(s.queue, guest);
       }
     }
-    std::string error;
-    if (!connectionFailed && !s.connection.PollEvents(haveJob ? 0 : route.Timeout(),
-                                                     route.WakeFd(), error)) {
-      WsiLog( "[VEXA][X11-WSI] event stream failed: %s\n", error.c_str());
-      connectionFailed = true;
-      std::lock_guard lock(s.stateMutex);
-      LatchError(s, VK_ERROR_SURFACE_LOST_KHR);
+    if (!haveJob) {
+      pollfd watched[2]{{s.wakeFd, POLLIN, 0}, {s.presenter.Fd(), POLLIN, 0}}; // poll ignores a negative one
+      poll(watched, 2, int(std::chrono::ceil<std::chrono::milliseconds>(s.presenter.Timeout()).count()));
     }
-    if (connectionFailed) s.connection.Disconnect();
-    // After the wait, not before: images it finds free are handed out below, before the next one.
-    route.Service();
+    if (const auto free = s.presenter.Collect(); !free.empty()) {
+      std::lock_guard lock(s.stateMutex);
+      for (const auto &[index, serial] : free)
+        if (s.images[index].serial == serial) s.images[index].busy = false;
+      s.changed.notify_all();
+    }
     // Debug heartbeat used to scan/lock/query fences even with tracing off.
     if (SyncTraceOn() || GpuProfileEnabled()) {
       bool dumpRing = false;
@@ -1240,15 +1027,11 @@ void PresentWorker(Swapchain &s) {
             state += i.pending ? 'P' : '-';
             state += i.busy ? 'B' : '-';
             state += i.acquired ? 'A' : '-';
-            state += s.connection.IsIdle(i.pixmap) ? 'i' : 'x';
-            state += i.direct ? 'D' : '-';
-            state += i.withX ? 'X' : '-';
             state += ' ';
           }
           char frontText[16] = "none";
           char ageText[24] = "unqueried";
           char completionText[16] = "unqueried";
-          char acquireText[16] = "unqueried";
           char serialText[16] = "none";
           if (!s.jobs.empty() && s.jobs.front().completion) {
             const auto &front = s.jobs.front();
@@ -1265,9 +1048,6 @@ void PresentWorker(Swapchain &s) {
               if (front.completion->fence)
                 std::snprintf(completionText, sizeof(completionText), "%d",
                               static_cast<int>(getStatus(s.device, front.completion->fence)));
-              if (front.image < s.images.size() && s.images[front.image].acquireFence)
-                std::snprintf(acquireText, sizeof(acquireText), "%d",
-                              static_cast<int>(getStatus(s.device, s.images[front.image].acquireFence)));
             }
             // Ring mode only. Copy happens after this lock so the dump does not
             // hold the swapchain mutex across the write.
@@ -1279,26 +1059,13 @@ void PresentWorker(Swapchain &s) {
             }
           }
           WsiLog(
-                  "[VEXA][X11-WSI] worker jobs=%zu haveJob=%d images=%s front=%s serial=%s ageMs=%s completion=%s acquire=%s\n",
+                  "[VEXA][X11-WSI] worker jobs=%zu haveJob=%d images=%s front=%s serial=%s ageMs=%s completion=%s\n",
                   s.jobs.size(), int(haveJob), state.c_str(), frontText, serialText, ageText,
-                  completionText, acquireText);
+                  completionText);
         }
       }
       if (dumpRing)
         DumpSyncRing(s.device, dumpAge, dumpImage, dumpSerial);
-    }
-    {
-      std::unique_lock lock(s.stateMutex);
-      for (auto &i : s.images) {
-        if (connectionFailed) break;
-        if (i.withX && s.connection.IsIdle(i.pixmap)) i.withX = false;
-        if (i.busy && !i.direct && (!i.withX || (i.shown && s.direct))) {
-          i.busy = false;
-          s.changed.notify_all();
-        }
-      }
-      if (connectionFailed && s.jobs.empty())
-        s.changed.wait(lock, [&] { return s.destroyed || !s.jobs.empty(); });
     }
   }
 }
@@ -1350,7 +1117,7 @@ VkResult Caps(VkPhysicalDevice physical, VkSurfaceKHR s, VkSurfaceCapabilitiesKH
   }
   // Xlib surfaces have a concrete extent. Wine's fullscreen scaler needs the
   // real window size to distinguish the guest render mode from scanout size.
-  Vexa::X11::PresentConnection connection;
+  Vexa::X11::Client connection;
   std::string error;
   uint32_t width = 0, height = 0;
   if (!connection.Connect("", error) || !connection.GetWindowSize(window, width, height, error))
@@ -1387,8 +1154,7 @@ VkResult Formats(VkPhysicalDevice physical, VkSurfaceKHR surface, uint32_t *n,
   std::vector<VkSurfaceFormatKHR> formats{
       {VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
       {VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}};
-  // Arm's driver has the shared buffers as RGBA. A swapchain in that format is drawn into them
-  // directly, a BGRA one is converted every frame. First in the list: our DXVK takes the hint.
+  // First in the list on Arm's GPUs: our DXVK takes the hint.
   if (properties.vendorID == 0x13B5)
     formats.insert(formats.begin(), {VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR});
   return Enumerate(formats, n, out);
@@ -1399,125 +1165,6 @@ VkResult Modes(VkPhysicalDevice, VkSurfaceKHR surface, uint32_t *n,
   if (!surfaces.count(surface))
     return VK_ERROR_SURFACE_LOST_KHR;
   return Enumerate<VkPresentModeKHR>({VK_PRESENT_MODE_FIFO_KHR}, n, out);
-}
-VkResult Ownership(Swapchain &s, Image &i, bool acquire) {
-  if (i.ownershipCache.Reusable(acquire, i.initialized, i.unormInitialized))
-    return VK_SUCCESS;
-  auto cmd = acquire ? i.acquireCommand : i.releaseCommand;
-  // Failed reset/recording must never leave a cache hit on the next attempt.
-  i.ownershipCache.Invalidate(acquire);
-  auto result = FN(vkResetCommandBuffer)(cmd, 0);
-  if (result != VK_SUCCESS)
-    return result;
-  VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  // The same immutable commands may be resubmitted after completion. They are
-  // not simultaneous-use: acquired/pending/busy and queue fences protect reuse.
-  begin.flags = 0;
-  result = FN(vkBeginCommandBuffer)(cmd, &begin);
-  if (result != VK_SUCCESS)
-    return result;
-  if (!acquire && i.releaseQueries) {
-    FN(vkCmdResetQueryPool)(cmd, i.releaseQueries, 0, 2);
-    FN(vkCmdWriteTimestamp)(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, i.releaseQueries, 0);
-  }
-  auto finishProfile = [&] {
-    if (!acquire && i.releaseQueries)
-      FN(vkCmdWriteTimestamp)(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, i.releaseQueries, 1);
-  };
-  VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-  barrier.image = i.transportImage ? i.transportImage : i.image;
-  barrier.oldLayout = acquire && !i.initialized ? VK_IMAGE_LAYOUT_UNDEFINED
-                                                : VK_IMAGE_LAYOUT_GENERAL;
-  barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-  barrier.srcQueueFamilyIndex =
-      acquire ? VK_QUEUE_FAMILY_FOREIGN_EXT : s.family;
-  barrier.dstQueueFamilyIndex =
-      acquire ? s.family : VK_QUEUE_FAMILY_FOREIGN_EXT;
-  barrier.srcAccessMask = acquire ? 0 : VK_ACCESS_MEMORY_WRITE_BIT;
-  barrier.dstAccessMask =
-      acquire ? (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT) : 0;
-  barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-  if (!acquire && i.transportImage) {
-    VkImageMemoryBarrier copy[3] = {barrier, barrier, barrier};
-    copy[0].image = i.image;
-    copy[0].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-    copy[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    copy[0].srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-    copy[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    copy[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    copy[1].srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-    copy[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    const uint32_t barrierCount = i.unormImage ? 3 : 2;
-    if (i.unormImage) {
-      copy[2].image = i.unormImage;
-      copy[2].oldLayout = i.unormInitialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED;
-      copy[2].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-      copy[2].srcAccessMask = i.unormInitialized ? VK_ACCESS_MEMORY_READ_BIT : 0;
-      copy[2].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    }
-    for (auto &b : copy)
-      b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    FN(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
-                             0, nullptr, barrierCount, copy);
-    if (i.unormImage) {
-      // Blitting directly from sRGB to UNORM would decode its transfer curve.
-      // First preserve the encoded bits in a size-compatible UNORM image.
-      VkImageCopy raw{};
-      raw.srcSubresource = raw.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-      raw.extent = i.extent;
-      FN(vkCmdCopyImage)(cmd, i.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                         i.unormImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &raw);
-      auto ready = copy[2];
-      ready.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-      ready.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-      ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-      ready.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-      FN(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                               VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
-                               0, nullptr, 1, &ready);
-    }
-    VkImageBlit region{};
-    region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.srcOffsets[1] = region.dstOffsets[1] = {
-        static_cast<int32_t>(i.extent.width), static_cast<int32_t>(i.extent.height), 1};
-    // The ICD reports RGBA even for this BGRA AHB. A nearest blit converts the
-    // channels rather than reinterpreting their bytes (which swaps red/blue).
-    FN(vkCmdBlitImage)(cmd, i.unormImage ? i.unormImage : i.image,
-                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, i.transportImage,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
-    copy[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    copy[0].newLayout = VK_IMAGE_LAYOUT_GENERAL;
-    copy[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    copy[0].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-    copy[1] = barrier;
-    copy[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    copy[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    if (i.unormImage) {
-      copy[2].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-      copy[2].newLayout = VK_IMAGE_LAYOUT_GENERAL;
-      copy[2].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-      copy[2].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-    }
-    FN(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr,
-                             0, nullptr, barrierCount, copy);
-    finishProfile();
-    result = FN(vkEndCommandBuffer)(cmd);
-    if (result == VK_SUCCESS) {
-      i.ownershipCache.Recorded(false, i.initialized, i.unormInitialized);
-    }
-    return result;
-  }
-  FN(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                           VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
-                           nullptr, 1, &barrier);
-  finishProfile();
-  result = FN(vkEndCommandBuffer)(cmd);
-  if (result == VK_SUCCESS) {
-    i.ownershipCache.Recorded(acquire, i.initialized, i.unormInitialized);
-  }
-  return result;
 }
 VkResult CheckSwapchainNext(const void *next) {
   for (auto s = reinterpret_cast<const VkBaseInStructure *>(next); s;
@@ -1580,48 +1227,109 @@ VkResult CheckSwapchainCreate(const VkSwapchainCreateInfoKHR *info) {
     return Reject("imageExtent");
   return CheckSwapchainNext(info->pNext);
 }
+// The worker is gone, and with it all use of the images by the GPU.
 void Cleanup(Swapchain &s) {
-  // The worker has drained all release submissions. Only an acquired image
-  // that was never presented can still have WSI-owned GPU work outstanding.
-  for (auto &i : s.images)
-    if (i.acquireSubmitted)
-      FN(vkWaitForFences)(s.device, 1, &i.acquireFence, VK_TRUE, UINT64_MAX);
-  std::string error;
   if (s.pool)
     FN(vkDestroyCommandPool)(s.device, s.pool, nullptr);
   s.turn.Destroy();
   for (auto &i : s.images) {
     i.presentFence.reset();
-    if (i.acquireFence)
-      FN(vkDestroyFence)(s.device, i.acquireFence, nullptr);
     if (i.releaseQueries)
       FN(vkDestroyQueryPool)(s.device, i.releaseQueries, nullptr);
-    if (i.busy && !i.direct)
-      s.connection.WaitIdle(i.pixmap, UINT64_MAX, error);
-    if (i.pixmap)
-      s.connection.FreePixmap(i.pixmap, error);
-    if (i.image)
-      FN(vkDestroyImage)(s.device, i.image, nullptr);
-    if (i.memory)
-      FN(vkFreeMemory)(s.device, i.memory, nullptr);
-    if (i.transportImage)
-      FN(vkDestroyImage)(s.device, i.transportImage, nullptr);
-    if (i.transportMemory)
-      FN(vkFreeMemory)(s.device, i.transportMemory, nullptr);
-    if (i.shownImage)
-      FN(vkDestroyImage)(s.device, i.shownImage, nullptr);
-    if (i.shownMemory)
-      FN(vkFreeMemory)(s.device, i.shownMemory, nullptr);
-    if (i.unormImage)
-      FN(vkDestroyImage)(s.device, i.unormImage, nullptr);
-    if (i.unormMemory)
-      FN(vkFreeMemory)(s.device, i.unormMemory, nullptr);
-    if (i.buffer)
-      AHardwareBuffer_release(i.buffer);
+    for (VkImage image : {i.image, i.shownImage})
+      if (image) FN(vkDestroyImage)(s.device, image, nullptr);
+    for (VkDeviceMemory memory : {i.memory, i.shownMemory})
+      if (memory) FN(vkFreeMemory)(s.device, memory, nullptr);
     if (i.shown)
       AHardwareBuffer_release(i.shown);
   }
-  s.connection.Disconnect();
+}
+VkFormat WithoutSrgb(VkFormat format) {
+  return format == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_B8G8R8A8_UNORM
+       : format == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM : format;
+}
+VkResult Bind(VkDevice device, VkImage image, VkDeviceSize size, uint32_t types, const void *next, VkDeviceMemory *memory) {
+  if (!types) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+  VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, next};
+  allocate.allocationSize = size;
+  allocate.memoryTypeIndex = __builtin_ctz(types);
+  const VkResult result = FN(vkAllocateMemory)(device, &allocate, nullptr, memory);
+  return result == VK_SUCCESS ? FN(vkBindImageMemory)(device, image, *memory, 0) : result;
+}
+VkResult CreateImages(Swapchain &s, const VkSwapchainCreateInfoKHR *info, Image &i) {
+  VkImageCreateInfo create{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  create.imageType = VK_IMAGE_TYPE_2D;
+  create.format = info->imageFormat;
+  create.extent = {info->imageExtent.width, info->imageExtent.height, 1};
+  create.mipLevels = create.arrayLayers = 1;
+  create.samples = VK_SAMPLE_COUNT_1_BIT;
+  create.tiling = VK_IMAGE_TILING_OPTIMAL;
+  create.usage = info->imageUsage | VK_IMAGE_USAGE_SAMPLED_BIT;
+  // The turning reads the encoded bits of an sRGB image.
+  if ((info->flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR) || WithoutSrgb(info->imageFormat) != info->imageFormat)
+    create.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+  if (const VkResult result = FN(vkCreateImage)(s.device, &create, nullptr, &i.image)) return result;
+  VkMemoryRequirements needs{};
+  FN(vkGetImageMemoryRequirements)(s.device, i.image, &needs);
+  if (const VkResult result = Bind(s.device, i.image, needs.size, needs.memoryTypeBits, nullptr, &i.memory)) return result;
+
+  AHardwareBuffer_Desc wanted{};
+  wanted.width = info->imageExtent.height;
+  wanted.height = info->imageExtent.width;
+  wanted.layers = 1;
+  wanted.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM; // any other may crash the phone's interface
+  wanted.usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
+  if (AHardwareBuffer_allocate(&wanted, &i.shown)) {
+    i.shown = nullptr;
+    return Fail("AHB allocation failed", VK_ERROR_OUT_OF_DEVICE_MEMORY);
+  }
+  const auto properties = reinterpret_cast<PFN_vkGetAndroidHardwareBufferPropertiesANDROID>(
+      FN(vkGetDeviceProcAddr)(s.device, "vkGetAndroidHardwareBufferPropertiesANDROID"));
+  if (!properties) return Fail("AHB device extension not enabled", VK_ERROR_EXTENSION_NOT_PRESENT);
+  VkAndroidHardwareBufferFormatPropertiesANDROID native{VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID};
+  VkAndroidHardwareBufferPropertiesANDROID memory{VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID};
+  memory.pNext = &native;
+  if (const VkResult result = properties(s.device, i.shown, &memory)) return result;
+  if (native.format != VK_FORMAT_R8G8B8A8_UNORM) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+  const VkExternalMemoryImageCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, nullptr,
+                                                 VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID};
+  create.pNext = &external;
+  create.flags = 0;
+  create.format = VK_FORMAT_R8G8B8A8_UNORM;
+  create.extent = {wanted.width, wanted.height, 1};
+  create.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+  if (const VkResult result = FN(vkCreateImage)(s.device, &create, nullptr, &i.shownImage)) return result;
+  const VkImportAndroidHardwareBufferInfoANDROID from{VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID, nullptr, i.shown};
+  const VkMemoryDedicatedAllocateInfo whole{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, &from, i.shownImage, VK_NULL_HANDLE};
+  return Bind(s.device, i.shownImage, memory.allocationSize, memory.memoryTypeBits, &whole, &i.shownMemory);
+}
+// The same commands for every frame in this image; fences keep them from running twice at once.
+VkResult RecordTurn(Swapchain &s, Image &i) {
+  VkCommandBufferAllocateInfo one{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  one.commandPool = s.pool;
+  one.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  one.commandBufferCount = 1;
+  const VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  if (const VkResult result = FN(vkAllocateCommandBuffers)(s.device, &one, &i.turnCommand)) return result;
+  if (const VkResult result = FN(vkBeginCommandBuffer)(i.turnCommand, &begin)) return result;
+  if (i.releaseQueries) {
+    FN(vkCmdResetQueryPool)(i.turnCommand, i.releaseQueries, 0, 2);
+    FN(vkCmdWriteTimestamp)(i.turnCommand, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, i.releaseQueries, 0);
+  }
+  if (!s.turn.Record(i.turnCommand, i.image, i.shownImage)) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+  // Hands the buffer over. It is not taken back: the next frame does not need what is in it.
+  VkImageMemoryBarrier give{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  give.image = i.shownImage;
+  give.oldLayout = give.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+  give.srcQueueFamilyIndex = s.family;
+  give.dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT;
+  give.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+  give.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  FN(vkCmdPipelineBarrier)(i.turnCommand, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                           0, 0, nullptr, 0, nullptr, 1, &give);
+  if (i.releaseQueries)
+    FN(vkCmdWriteTimestamp)(i.turnCommand, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, i.releaseQueries, 1);
+  return FN(vkEndCommandBuffer)(i.turnCommand);
 }
 VkResult CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
                          const VkAllocationCallbacks *, VkSwapchainKHR *out) {
@@ -1664,35 +1372,20 @@ VkResult CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
   }
   FN(vkGetDeviceQueue)(device, s->family, 0, &s->queue);
   VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-  poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
   poolInfo.queueFamilyIndex = s->family;
 
-  std::string error;
-  if (!s->connection.Connect("", error))
-    return Fail(error.c_str(), VK_ERROR_SURFACE_LOST_KHR);
-  auto gdpa = FN(vkGetDeviceProcAddr);
-  auto ahb = reinterpret_cast<PFN_vkGetAndroidHardwareBufferPropertiesANDROID>(
-      gdpa(device, "vkGetAndroidHardwareBufferPropertiesANDROID"));
-  if (!ahb)
-    return Fail("AHB device extension not enabled",
-                VK_ERROR_EXTENSION_NOT_PRESENT);
   VkResult result =
       FN(vkCreateCommandPool)(device, &poolInfo, nullptr, &s->pool);
   if (result != VK_SUCCESS)
     return result;
   VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-  // Android holds a frame for about 30 ms, from before it is on the screen until the next one is.
-  constexpr uint32_t kDirectImages = 6;
-  const std::string displaySocket = Vexa::X11::DirectPresenter::SocketPath();
-  const bool wantsShow = info->imageFormat == VK_FORMAT_R8G8B8A8_UNORM && !displaySocket.empty() &&
-      !access(displaySocket.c_str(), F_OK) && !(info->imageUsage & VK_IMAGE_USAGE_STORAGE_BIT);
-  const bool mayShow = wantsShow && s->turn.Create(device, [](const char *name) { return Load<PFN_vkVoidFunction>(name); },
-                                                   info->imageExtent.width, info->imageExtent.height, std::max(info->minImageCount, kDirectImages));
-  const uint32_t imageCount = mayShow ? std::max(info->minImageCount, kDirectImages) : info->minImageCount;
-  for (uint32_t n = 0; n < imageCount; ++n) {
+  const uint32_t imageCount = std::max(info->minImageCount, Vexa::X11::kDirectBuffers);
+  if (!s->turn.Create(device, [](const char *name) { return Load<PFN_vkVoidFunction>(name); },
+                      info->imageExtent.width, info->imageExtent.height, imageCount, WithoutSrgb(info->imageFormat)))
+    result = Fail("no pipeline to turn the frames", VK_ERROR_OUT_OF_DEVICE_MEMORY);
+  for (uint32_t n = 0; result == VK_SUCCESS && n < imageCount; ++n) {
     s->images.emplace_back();
     auto &i = s->images.back();
-    i.extent = {info->imageExtent.width, info->imageExtent.height, 1};
     if (s->timestampBits && s->timestampPeriod > 0) {
       VkQueryPoolCreateInfo query{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
       query.queryType = VK_QUERY_TYPE_TIMESTAMP;
@@ -1706,216 +1399,18 @@ VkResult CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
     i.presentFence = std::make_shared<PresentFence>();
     i.presentFence->device = device;
     result = FN(vkCreateFence)(device, &fenceInfo, nullptr, &i.presentFence->fence);
-    if (result != VK_SUCCESS)
-      break;
-    result = FN(vkCreateFence)(device, &fenceInfo, nullptr, &i.acquireFence);
-    if (result != VK_SUCCESS)
-      break;
-    VkCommandBufferAllocateInfo commands{
-        VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    commands.commandPool = s->pool;
-    commands.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    commands.commandBufferCount = 2;
-    VkCommandBuffer buffers[2];
-    result = FN(vkAllocateCommandBuffers)(device, &commands, buffers);
-    if (result != VK_SUCCESS)
-      break;
-    i.acquireCommand = buffers[0];
-    i.releaseCommand = buffers[1];
-    AHardwareBuffer_Desc desc{};
-    desc.width = info->imageExtent.width;
-    desc.height = info->imageExtent.height;
-    desc.layers = 1;
-    desc.format = 5; // HAL_PIXEL_FORMAT_BGRA_8888: pinned Xlorie expects BGRA content.
-    // Xlorie CPU present locks with CPU_READ_OFTEN|CPU_WRITE_OFTEN. That lock
-    // is legal only when allocate included the same bits. Default stays GPU-only.
-    uint64_t usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
-                     AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
-    const char *cpuPresentEnv = std::getenv("VEXA_X11_CPU_PRESENT");
-    const bool cpuPresent = cpuPresentEnv && std::strcmp(cpuPresentEnv, "1") == 0;
-    if (cpuPresent)
-      usage |= static_cast<uint64_t>(AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN) |
-               static_cast<uint64_t>(AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN);
-    desc.usage = usage;
-    const int allocRc = AHardwareBuffer_allocate(&desc, &i.buffer);
-    WsiLog(
-                 "[VEXA][X11-WSI] ahb image=%u cpuPresent=%d usage=0x%llx alloc=%d\n",
-                 n, cpuPresent ? 1 : 0, static_cast<unsigned long long>(desc.usage), allocRc);
-    if (allocRc) {
-      result = Fail("AHB allocation failed", VK_ERROR_OUT_OF_DEVICE_MEMORY);
-      break;
-    }
-    VkAndroidHardwareBufferFormatPropertiesANDROID formatProperties{
-        VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID};
-    VkAndroidHardwareBufferPropertiesANDROID props{
-        VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID};
-    props.pNext = &formatProperties;
-    result = ahb(device, i.buffer, &props);
-    if (result != VK_SUCCESS)
-      break;
-    VkExternalMemoryImageCreateInfo ext{
-        VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
-    ext.handleTypes =
-        VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
-    VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &ext};
-    image.imageType = VK_IMAGE_TYPE_2D;
-    image.format = info->imageFormat;
-    // AHB stores BGRA bytes, matching the pinned Xlorie presentation contract.
-    // UNORM and sRGB are views of that pair. DXVK keeps
-    // the swapchain format UNORM and sets MUTABLE_FORMAT; the format list is
-    // checked and then ignored.
-    const bool bgra = image.format == VK_FORMAT_B8G8R8A8_UNORM ||
-                      image.format == VK_FORMAT_B8G8R8A8_SRGB;
-    const bool rgba = image.format == VK_FORMAT_R8G8B8A8_UNORM;
-    // Its frames can also go to Android without the X server (direct_present.h).
-    const bool direct = mayShow && rgba;
-    // Shared buffers are not allocated for compute writes, which Wine's scaler uses.
-    const bool copyTransport = formatProperties.format == VK_FORMAT_R8G8B8A8_UNORM
-        ? bgra || direct || (info->imageUsage & VK_IMAGE_USAGE_STORAGE_BIT)
-        : rgba && formatProperties.format == VK_FORMAT_B8G8R8A8_UNORM;
-    if (copyTransport) {
-      image.format = formatProperties.format;
-    } else if ((bgra || rgba) && formatProperties.format == (rgba ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM) &&
-        (image.format == VK_FORMAT_B8G8R8A8_SRGB ||
-         (info->flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR)))
-      image.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-    else if (formatProperties.format != image.format) {
-      WsiLog("[VEXA][X11-WSI] AHB format mismatch requested=%u native=%u flags=0x%x usage=0x%x\n",
-             image.format, formatProperties.format, info->flags, info->imageUsage);
-      result = VK_ERROR_FORMAT_NOT_SUPPORTED;
-      break;
-    }
-    image.extent = {desc.width, desc.height, 1};
-    image.mipLevels = 1;
-    image.arrayLayers = 1;
-    image.samples = VK_SAMPLE_COUNT_1_BIT;
-    image.tiling = VK_IMAGE_TILING_OPTIMAL;
-    image.usage = copyTransport ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : info->imageUsage;
-    image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    result = FN(vkCreateImage)(device, &image, nullptr, &i.image);
-    if (result != VK_SUCCESS) {
-      WsiLog("[VEXA][X11-WSI] vkCreateImage failed=%d format=%u native=%u flags=0x%x usage=0x%x\n",
-             result, image.format, formatProperties.format, image.flags, image.usage);
-      break;
-    }
-    VkImportAndroidHardwareBufferInfoANDROID import{
-        VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID};
-    import.buffer = i.buffer;
-    VkMemoryDedicatedAllocateInfo dedicated{
-        VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, &import};
-    dedicated.image = i.image;
-    VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-                               &dedicated};
-    alloc.allocationSize = props.allocationSize;
-    if (!props.memoryTypeBits) {
-      result = VK_ERROR_FORMAT_NOT_SUPPORTED;
-      break;
-    }
-    alloc.memoryTypeIndex = __builtin_ctz(props.memoryTypeBits);
-    result = FN(vkAllocateMemory)(device, &alloc, nullptr, &i.memory);
-    if (result != VK_SUCCESS)
-      break;
-    result = FN(vkBindImageMemory)(device, i.image, i.memory, 0);
-    if (result != VK_SUCCESS)
-      break;
-    if (copyTransport) {
-      i.transportImage = std::exchange(i.image, VK_NULL_HANDLE);
-      i.transportMemory = std::exchange(i.memory, VK_NULL_HANDLE);
-      i.extent = image.extent;
-      image.pNext = nullptr;
-      image.format = info->imageFormat;
-      image.flags = (info->flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR)
-          ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
-      image.usage = info->imageUsage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-      auto createLocal = [&](VkImage &handle, VkDeviceMemory &memory) {
-        auto rc = FN(vkCreateImage)(device, &image, nullptr, &handle);
-        if (rc != VK_SUCCESS) return rc;
-        VkMemoryRequirements requirements{};
-        FN(vkGetImageMemoryRequirements)(device, handle, &requirements);
-        if (!requirements.memoryTypeBits) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-        VkMemoryAllocateInfo local{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        local.allocationSize = requirements.size;
-        local.memoryTypeIndex = __builtin_ctz(requirements.memoryTypeBits);
-        rc = FN(vkAllocateMemory)(device, &local, nullptr, &memory);
-        return rc == VK_SUCCESS ? FN(vkBindImageMemory)(device, handle, memory, 0) : rc;
-      };
-      // A buffer Android's compositor takes, and the commands that draw the frame into it.
-      auto createShown = [&] {
-        AHardwareBuffer_Desc wanted{};
-        wanted.width = desc.height; // turned, see quarter_turn.h
-        wanted.height = desc.width;
-        wanted.layers = 1;
-        wanted.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
-        wanted.usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
-        if (AHardwareBuffer_allocate(&wanted, &i.shown)) { i.shown = nullptr; return false; }
-        VkAndroidHardwareBufferFormatPropertiesANDROID native{VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID};
-        VkAndroidHardwareBufferPropertiesANDROID memory{VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID};
-        memory.pNext = &native;
-        if (ahb(device, i.shown, &memory) != VK_SUCCESS || native.format != VK_FORMAT_R8G8B8A8_UNORM || !memory.memoryTypeBits) return false;
-        VkImageCreateInfo create = image;
-        create.pNext = &ext;
-        create.flags = 0;
-        create.extent = {wanted.width, wanted.height, 1};
-        create.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-        if (FN(vkCreateImage)(device, &create, nullptr, &i.shownImage) != VK_SUCCESS) return false;
-        VkImportAndroidHardwareBufferInfoANDROID from{VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID};
-        from.buffer = i.shown;
-        VkMemoryDedicatedAllocateInfo whole{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, &from};
-        whole.image = i.shownImage;
-        VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &whole};
-        allocate.allocationSize = memory.allocationSize;
-        allocate.memoryTypeIndex = __builtin_ctz(memory.memoryTypeBits);
-        if (FN(vkAllocateMemory)(device, &allocate, nullptr, &i.shownMemory) != VK_SUCCESS ||
-            FN(vkBindImageMemory)(device, i.shownImage, i.shownMemory, 0) != VK_SUCCESS) return false;
-        VkCommandBufferAllocateInfo one{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        one.commandPool = s->pool;
-        one.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        one.commandBufferCount = 1;
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        if (FN(vkAllocateCommandBuffers)(device, &one, &i.directCommand) != VK_SUCCESS ||
-            FN(vkBeginCommandBuffer)(i.directCommand, &begin) != VK_SUCCESS ||
-            !s->turn.Record(i.directCommand, i.image, i.shownImage)) return false;
-        // Hands the buffer over. It is not taken back: the next frame does not need what is in it.
-        VkImageMemoryBarrier give{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        give.image = i.shownImage;
-        give.oldLayout = give.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-        give.srcQueueFamilyIndex = s->family;
-        give.dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT;
-        give.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-        give.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        FN(vkCmdPipelineBarrier)(i.directCommand, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &give);
-        return FN(vkEndCommandBuffer)(i.directCommand) == VK_SUCCESS;
-      };
-      if (direct) image.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
-      result = createLocal(i.image, i.memory);
-      // Without it the frames go through the X server, see DirectRoute::able. What was made stays
-      // until the swapchain goes: the command buffer refers to it.
-      if (result == VK_SUCCESS && direct && !createShown()) {
-        WsiLog("[VEXA][X11-WSI] no buffer for Android for image=%u\n", n);
-        i.directCommand = {};
-        if (i.shown) AHardwareBuffer_release(std::exchange(i.shown, nullptr));
-      }
-      if (result != VK_SUCCESS) break;
-      if (info->imageFormat == VK_FORMAT_B8G8R8A8_SRGB) {
-        image.format = VK_FORMAT_B8G8R8A8_UNORM;
-        image.flags = 0;
-        image.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        result = createLocal(i.unormImage, i.unormMemory);
-        if (result != VK_SUCCESS) break;
-      }
-      WsiLog("[VEXA][X11-WSI] the X server gets a converted copy of image=%u%s\n", n, i.shown ? ", Android a turned one" : "");
-    }
-    if (!s->connection.ImportHardwareBuffer(s->window, desc.width, desc.height,
-                                            i.buffer, i.pixmap, error)) {
-      result = Fail(error.c_str(), VK_ERROR_SURFACE_LOST_KHR);
-      break;
-    }
+    if (result == VK_SUCCESS) result = CreateImages(*s, info, i);
+    if (result == VK_SUCCESS) result = RecordTurn(*s, i);
   }
+  WsiLog("[VEXA][X11-WSI] swapchain window=%x %ux%u format=%u usage=0x%x images=%u result=%d\n", window,
+         info->imageExtent.width, info->imageExtent.height, info->imageFormat, info->imageUsage, imageCount, result);
   if (result != VK_SUCCESS) {
     Cleanup(*s);
     return result;
   }
+  std::vector<AHardwareBuffer *> buffers;
+  for (const auto &i : s->images) buffers.push_back(i.shown);
+  s->presenter.Use(window, info->imageExtent.width, info->imageExtent.height, std::move(buffers));
   s->wakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   if (s->wakeFd < 0) {
     Cleanup(*s);
@@ -2094,55 +1589,19 @@ VkResult Acquire(VkDevice device, VkSwapchainKHR chain, uint64_t timeout,
       auto &i = s.images[n];
       if (i.acquired || i.pending || i.busy)
         continue;
-      auto ownership = Ownership(s, i, true);
-      if (ownership != VK_SUCCESS)
-        return ownership;
-      VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-      submit.commandBufferCount = 1;
-      submit.pCommandBuffers = &i.acquireCommand;
-      // When a caller fence is supplied, signal both caller primitives in
-      // the trailing batch. A failed marker must not leave its semaphore
-      // signaled even though Acquire returned an error.
-      submit.signalSemaphoreCount = semaphore && !fence ? 1 : 0;
-      submit.pSignalSemaphores = &semaphore;
-      auto queue = Queue(s.queue);
-      std::lock_guard queueLock(queue->mutex);
-      auto result = FN(vkResetFences)(device, 1, &i.acquireFence);
-      if (result == VK_SUCCESS) {
-        // Reset has removed the previous completion. If Submit fails there
-        // is no outstanding use to wait for during swapchain destruction.
-        i.acquireSubmitted = false;
-        result = FN(vkQueueSubmit)(s.queue, 1, &submit, i.acquireFence);
-      }
-      if (result != VK_SUCCESS) {
-        LatchError(s, result);
-        return result;
-      }
-      i.acquireSubmitted = true;
-      if (SyncTraceOn()) {
-        SyncKind kind("acquire");
-        SyncImages image(n);
-        LogSubmitInfo(s.queue, i.acquireFence, &submit);
-      }
-      // A private fence tracks command-buffer lifetime even if the caller
-      // destroys/reuses its fence before destroying this swapchain.
-      if (fence) {
+      // Nobody reads the image any more, so there is nothing to wait for on the GPU.
+      if (semaphore || fence) {
         VkSubmitInfo signal{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         signal.signalSemaphoreCount = semaphore ? 1 : 0;
         signal.pSignalSemaphores = &semaphore;
-        result = FN(vkQueueSubmit)(s.queue, 1, &signal, fence);
-        if (result != VK_SUCCESS) {
+        SyncKind kind("acquire");
+        SyncImages image(n);
+        if (const VkResult result = Submit(s.queue, 1, &signal, fence); result != VK_SUCCESS) {
           LatchError(s, result);
           return result;
         }
-        if (SyncTraceOn()) {
-          SyncKind kind("acquire-marker");
-          SyncImages image(n);
-          LogSubmitInfo(s.queue, fence, &signal);
-        }
       }
       i.acquired = true;
-      i.initialized = true;
       *out = n;
       return VK_SUCCESS;
     }
@@ -2163,7 +1622,7 @@ VkResult Acquire(VkDevice device, VkSwapchainKHR chain, uint64_t timeout,
 #endif
     if (deadline == Clock::time_point::max()) s.changed.wait(lock);
     else if (s.changed.wait_until(lock, deadline) == std::cv_status::timeout) {
-      // Recheck state at the deadline: an IdleNotify may have raced expiry.
+      // Recheck state at the deadline: an image may have come back just now.
       if (s.deferredError != VK_SUCCESS) return s.deferredError;
       if (s.destroyed || s.retired) return VK_ERROR_OUT_OF_DATE_KHR;
       const bool available = std::any_of(s.images.begin(), s.images.end(),
@@ -2346,8 +1805,8 @@ VkResult Present(VkQueue queue, const VkPresentInfoKHR *info) {
   struct ResetScratch { PresentScratch &s; ~ResetScratch() { s.Clear(); } } reset{scratch};
   auto &stages = scratch.stages;
   stages.assign(info->waitSemaphoreCount, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-  // Phase 1: validate each entry and record its release command. Validation
-  // results are written to pResults immediately; the X11 handoff happens later
+  // Phase 1: validate each entry. Validation
+  // results are written to pResults immediately; the handoff happens later
   // on the worker and deferred errors surface on the next Acquire/Present.
   auto &commands = scratch.commands;
   auto &accepted = scratch.accepted;
@@ -2393,15 +1852,12 @@ VkResult Present(VkQueue queue, const VkPresentInfoKHR *info) {
           r = Fail("Present queue/image not acquired by this swapchain");
         } else {
           auto &image = s.images[index];
-          image.forDirect = image.directCommand && (s.direct || image.withX);
-          r = image.forDirect ? VK_SUCCESS : Ownership(s, image, false);
-          if (r == VK_SUCCESS) {
-            commands.push_back(image.forDirect ? image.directCommand : image.releaseCommand);
-            const VkFence guest =
-                ex.fences ? ex.fences->pFences[n] : VK_NULL_HANDLE;
-            accepted.emplace_back(&s, index, n, guest);
-            take[n] = 1;
-          }
+          r = VK_SUCCESS;
+          commands.push_back(image.turnCommand);
+          const VkFence guest =
+              ex.fences ? ex.fences->pFences[n] : VK_NULL_HANDLE;
+          accepted.emplace_back(&s, index, n, guest);
+          take[n] = 1;
         }
       }
     }
@@ -2489,9 +1945,6 @@ VkResult Present(VkQueue queue, const VkPresentInfoKHR *info) {
     auto &s = *std::get<0>(a);
     const uint32_t index = std::get<1>(a);
     auto &i = s.images[index];
-    // Layout transitions become persistent only when the submit succeeded.
-    // A failed first release must retry UNDEFINED for the unorm staging image.
-    if (i.unormImage && !i.forDirect) i.unormInitialized = true;
     i.acquired = false;
     i.pending = true;
     const uint32_t serial = ++s.serial;
