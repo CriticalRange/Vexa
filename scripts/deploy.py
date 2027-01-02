@@ -6,10 +6,9 @@ Nothing on the phone is redone when it is already right, so a repeat takes secon
 
   app       installed again only when the APK differs
   runtime   guest libraries and thunks; only files whose content differs
-  proton    GE-Proton, downloaded once and checked by SHA-256
-  rootfs    Debian libraries for Wine, both 64 and 32 bit, from the locked packages
-  steam     Valve's client libraries that games link to, from Valve's own server
-  arm64     Proton VEXA, the native ARM64 Wine, if this PC has one (see proton_vexa.py)
+  tools     Python for Epic and the X server's keyboard data
+  steam-client  Valve's ARM64 client, for games protected by Steam
+  arm64     Proton VEXA, the native ARM64 Wine that runs Windows games (see proton_vexa.py)
 
   python scripts/deploy.py                   everything
   python scripts/deploy.py --runtime-only    only changed guest libraries and thunks
@@ -40,7 +39,7 @@ FILES = f"/data/user/0/{PKG}/files"
 APK = ROOT / "app/build/outputs/apk/debug/app-debug.apk"
 RUNTIME = ROOT / "app/src/main/assets/runtime"
 CACHE = ROOT / "third_party/device-runtime"
-CONFIG = ROOT / "scripts/device"
+TOOLS_LOCK = ROOT / "scripts/device/debian-bookworm-tools.lock.json"
 STAGING = "/data/local/tmp/vexa-deploy"
 
 
@@ -243,70 +242,19 @@ def names_of(archive):
         return sorted(member.name.removeprefix("./") for member in stream if not member.isdir())
 
 
-def proton_archive(config):
-    name = Path(config["url"]).name
-    local = ROOT.parent / "VEXA-Downloads" / name  # Kept there by earlier versions.
-    if local.is_file() and sha256(local) == config["sha256"]:
-        return local
-    return download(config["url"], CACHE / name, config["sha256"])
-
-
-def rootfs_archive(_config):
-    """One tar with the amd64 system and the i386 libraries that 32-bit Wine needs."""
-    parts = {}
-    for arch in ("amd64", "i386"):
-        work = CACHE / f"rootfs-{arch}"
-        archive = work / "proton-rootfs.tar"
-        lock = work / f"debian-bookworm-{arch}.lock.json"
-        committed = CONFIG / lock.name
-        if not archive.is_file() or not lock.is_file() or lock.read_bytes() != committed.read_bytes():
-            work.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(committed, lock)
-            archive.unlink(missing_ok=True)
-            say(f"building the {arch} Wine system from Debian packages")
-            subprocess.run([sys.executable, str(ROOT / "scripts/stage_wine_runtime.py"), "--arch", arch, "--work", str(work)],
-                           check=True, stdout=subprocess.DEVNULL)
-        parts[arch] = archive
-    merged = CACHE / "wine-rootfs.tar"
-    if merged.is_file() and all(merged.stat().st_mtime > path.stat().st_mtime for path in parts.values()):
-        return merged
-    partial = merged.with_suffix(".part")
-    with tarfile.open(partial, "w") as output:
-        for arch, path in parts.items():
-            with tarfile.open(path) as source:
-                for member in source:
-                    name = member.name.removeprefix("./")
-                    if arch == "i386" and "i386-linux-gnu" not in name and name != "lib/ld-linux.so.2":
-                        continue
-                    output.addfile(member, source.extractfile(member) if member.isreg() else None)
-    os.replace(partial, merged)
-    return merged
-
-
-def steam_archive(config):
-    packages = [download(config["baseUrl"] + item["file"], CACHE / "steam" / item["file"], item["sha256"])
-                for item in config["packages"]]
-    target = CACHE / f"steam-client-{config['version']}.tar"
-    if target.is_file():
-        return target
-    partial = target.with_suffix(".part")
-    with tarfile.open(partial, "w") as output:
-        for package in packages:
-            with zipfile.ZipFile(package) as source:
-                for item in source.infolist():
-                    if item.is_dir() or not item.filename.startswith(tuple(config["include"])):
-                        continue
-                    data = source.read(item)
-                    info = tarfile.TarInfo(item.filename)
-                    mode = item.external_attr >> 16
-                    if mode & 0o170000 == 0o120000:
-                        info.type, info.linkname = tarfile.SYMTYPE, data.decode()
-                        output.addfile(info)
-                    else:
-                        info.size, info.mode = len(data), 0o755
-                        output.addfile(info, io.BytesIO(data))
-    os.replace(partial, target)
-    return target
+def tools_archive():
+    """The tar stage_tools.py makes from the locked Debian packages."""
+    work = CACHE / "tools"
+    archive, lock = work / "tools.tar", work / TOOLS_LOCK.name
+    if not archive.is_file() or not lock.is_file() or lock.read_bytes() != TOOLS_LOCK.read_bytes():
+        shutil.rmtree(work / "root", ignore_errors=True)
+        work.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(TOOLS_LOCK, lock)
+        archive.unlink(missing_ok=True)
+        say("building the tools from Debian packages")
+        subprocess.run([sys.executable, str(ROOT / "scripts/stage_tools.py"), "--work", str(work)],
+                       check=True, stdout=subprocess.DEVNULL)
+    return archive
 
 
 def digest(*values):
@@ -314,13 +262,8 @@ def digest(*values):
 
 
 def components():
-    config = json.loads((CONFIG / "components.json").read_text(encoding="utf-8"))
-    locks = [sha256(CONFIG / f"debian-bookworm-{arch}.lock.json") for arch in ("amd64", "i386")]
-    proton, steam = config["proton"], config["steamClient"]
     # name, identity, directory under files/, prefix inside the archive, archive builder
-    return [("proton", digest(proton), f"proton/{proton['name']}", proton["name"] + "/", lambda: proton_archive(proton)),
-            ("rootfs", digest(locks, 1), "proton-rootfs", "", lambda: rootfs_archive(None)),
-            ("steam", digest(steam), "steam-linux", "", lambda: steam_archive(steam)),
+    return [("tools", digest(sha256(TOOLS_LOCK)), "tools", "", tools_archive),
             # Games protected by Steam need the client itself, running beside them.
             ("steam-client", digest(steam_client.lock(), steam_client.LAYOUT), steam_client.DIRECTORY, "", steam_client_archive)]
 
@@ -333,7 +276,7 @@ def steam_client_archive():
 
 
 def listing(name, identity, prefix, build):
-    """Files the component consists of. Cached, since reading Proton's tar.gz is slow."""
+    """Files the component consists of. Cached, since reading a large tar is slow."""
     cached = CACHE / f"{name}-{identity}.files.json"
     if not cached.is_file():
         CACHE.mkdir(parents=True, exist_ok=True)
@@ -395,8 +338,10 @@ def sync_proton_vexa(phone, check):
     except OSError as error:
         raise DeployError(f"arm64: {error}") from error
     if not collected:
-        say("arm64: this PC has no ARM64 Wine, so Proton VEXA was left as it is")
-        return []
+        if "yes" in phone.app(f"[ -s {proton_vexa.DIRECTORY}/VERSION ] && echo yes; true"):
+            say("arm64: this PC has no ARM64 Wine, so Proton VEXA was left as it is")
+            return []
+        return ["arm64: Windows games need Proton VEXA, and this PC has none; build it with scripts/build_proton_vexa.py"]
     files, links = collected
     hashes = proton_vexa.Hashes(CACHE / "proton-vexa-hashes.json")
     wanted = {name: hashes.of(source) for name, source in files.items()}
@@ -448,45 +393,12 @@ def sync_proton_vexa(phone, check):
     return [f"arm64: {directory}/{name} could not be updated" for name in different]
 
 
-def configure_wine(phone, check):
-    """Settings and links that join the components. An existing choice of the user stays."""
-    proton = next(item for item in components() if item[0] == "proton")
-    settings = {"protonPath": f"{FILES}/{proton[2]}", "steamClientPath": f"{FILES}/steam-linux",
-                "rootfs": f"{FILES}/proton-rootfs", "dataRoot": f"{FILES}/compatdata",
-                "python": "/usr/bin/python3.11", "displayBackend": "external-x11", "display": ":0"}
-    current = phone.app("cat compatibility/proton.json 2>/dev/null; true").strip()
-    problems = []
-    if not current:
-        if check:
-            return ["settings: compatibility/proton.json is missing"]
-        text = json.dumps(settings, indent=2).replace("'", "")
-        phone.app(f"mkdir -p compatibility compatdata && printf %s '{text}' > compatibility/proton.json")
-        current = text
-    if not check:
-        phone.app("mkdir -p proton-rootfs/root/.steam proton-rootfs/tmp compatdata guests && for b in 32 64; do "
-                  f"[ -e proton-rootfs/root/.steam/sdk$b ] || ln -sfn {FILES}/steam-linux/linux$b proton-rootfs/root/.steam/sdk$b; done")
-    try:
-        chosen = json.loads(current)
-    except ValueError:
-        return ["settings: compatibility/proton.json is not valid JSON"]
-    for key, path in (("protonPath", "proton"), ("steamClientPath", "linux64/steamclient.so"), ("rootfs", "usr/bin/python3.11")):
-        target = f"{chosen.get(key)}/{path}"
-        if "yes" not in phone.app(f"[ -e '{target}' ] && echo yes; true"):
-            problems.append(f"settings: {key} points to {target}, which does not exist")
-    for bits in ("32", "64"):
-        if "yes" not in phone.app(f"[ -e proton-rootfs/root/.steam/sdk{bits}/steamclient.so ] && echo yes; true"):
-            problems.append(f"settings: the sdk{bits} link to the Steam client is broken")
-    if not problems:
-        say("settings: complete")
-    return problems
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apk", type=Path, default=APK)
     parser.add_argument("--runtime-only", action="store_true", help="only push changed guest libraries and thunks")
     parser.add_argument("--arm64-only", action="store_true", help="only bring Proton VEXA up to date")
-    parser.add_argument("--no-windows", action="store_true", help="leave out Proton, its system and the Steam client")
+    parser.add_argument("--no-windows", action="store_true", help="leave out Proton VEXA, the tools and the Steam client")
     parser.add_argument("--check", action="store_true", help="report without changing the phone")
     options = parser.parse_args()
     started = time.time()
@@ -507,7 +419,6 @@ def main():
             if not options.no_windows:
                 for component in components():
                     problems += sync_component(phone, component, options.check)
-                problems += configure_wine(phone, options.check)
                 problems += sync_proton_vexa(phone, options.check)
     if problems:
         for problem in problems[:40]:

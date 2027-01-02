@@ -74,9 +74,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+// Narrower than the 44 dp gap between the screen edge and the on-screen B
+// button, so a thumb on B never lands on the handle.
+val EDGE_HANDLE_WIDTH = 24.dp
+val EDGE_HANDLE_HEIGHT = 96.dp
+
 /**
  * Slim glowing knob on the right screen edge. Horizontal drags report deltas so the
- * caller can scrub the quick panel open; a tap toggles it. Stretches slightly while held.
+ * caller can scrub the quick panel open; a tap only closes it. Stretches slightly while held.
  */
 @Composable
 fun EdgeHandle(
@@ -90,11 +95,11 @@ fun EdgeHandle(
     val haptics = rememberHaptics()
     var touched by remember { mutableStateOf(false) }
     val alpha by animateFloatAsState(if (touched || open > 0f) 1f else 0.55f, tween(VexaMotion.SMALL), label = "knobA")
-    val stretch by animateDpAsState(if (touched) 88.dp else 72.dp, spring(dampingRatio = 0.5f, stiffness = 400f), label = "knobH")
+    val stretch by animateDpAsState(if (touched) 64.dp else 52.dp, spring(dampingRatio = 0.5f, stiffness = 400f), label = "knobH")
     Box(
         modifier
-            .width(52.dp)
-            .height(200.dp)
+            .width(EDGE_HANDLE_WIDTH)
+            .height(EDGE_HANDLE_HEIGHT)
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { touched = true; haptics.tick() },
@@ -113,14 +118,14 @@ fun EdgeHandle(
             },
         contentAlignment = Alignment.CenterEnd,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 3.dp)) {
             AnimatedVisibility(touched && open < 0.5f, enter = fadeIn() + slideInHorizontally { it / 2 }, exit = fadeOut()) {
                 VexaIcon(VexaGlyph.ChevronLeft, BloodRed, size = 16.dp, strokeWidth = 2.6f)
             }
             Box(
                 Modifier
                     .alpha(alpha)
-                    .width(8.dp)
+                    .width(5.dp)
                     .height(stretch)
                     .shadow(if (c.isDark) 12.dp else 4.dp, PillShape, ambientColor = BloodRed, spotColor = BloodHot)
                     .clip(PillShape)

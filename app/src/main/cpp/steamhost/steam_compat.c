@@ -1,11 +1,6 @@
-// Preload library for Valve's Linux Steam client on Android, and for the Linux
-// games that talk to it. Android kernels have no SysV IPC, no /tmp or /dev/shm
-// and no glibc name service, so this supplies them from $VEXA_STEAM_IPC.
-//
-// Every process has to see the same semaphores, whatever its architecture, so
-// the shared table uses fixed-size types only. Built against no headers: the
-// same file is compiled for aarch64, x86_64 and i386 glibc. With VEXA_STEAM_GAME it is the
-// part an emulated game needs: that one has its own root, where /tmp already works.
+// Preload library for Valve's ARM64 Linux Steam client on Android. Android kernels have
+// no SysV IPC, no /tmp or /dev/shm and no glibc name service, so this supplies them from
+// $VEXA_STEAM_IPC. Built against no headers, for aarch64 glibc.
 #define EXPORT __attribute__((visibility("default")))
 #define NULL ((void *)0)
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef int i32;
@@ -23,13 +18,7 @@ extern void *malloc(size_t); extern void *calloc(size_t, size_t); extern void fr
 extern int sched_yield(void); extern int pthread_mutex_lock(void *); extern int pthread_mutex_unlock(void *); extern char **environ;
 #define NEXT(name) ((__typeof__(&name))({ static void *p; if (!p) p = dlsym((void *)-1L, #name); p; }))
 
-#if defined(__aarch64__)
 enum { SYS_futex = 98 }; enum { O_CREAT = 0100, O_RDWR = 2, O_CLOEXEC = 02000000, O_TMPFILE_BIT = 020000000 };
-#elif defined(__x86_64__)
-enum { SYS_futex = 202 }; enum { O_CREAT = 0100, O_RDWR = 2, O_CLOEXEC = 02000000, O_TMPFILE_BIT = 020000000 };
-#else
-enum { SYS_futex = 240 }; enum { O_CREAT = 0100, O_RDWR = 2, O_CLOEXEC = 02000000, O_TMPFILE_BIT = 020000000 };
-#endif
 
 // ---------------------------------------------------------------- paths
 static const char *ipc_dir(void) { static const char *d; if (!d) { d = getenv("VEXA_STEAM_IPC"); if (!d) d = ""; } return d; }
@@ -42,12 +31,8 @@ static const char *map(const char *p, char *b, size_t n) {
   if (!p || p[0] != '/') return p;
   int saved = errno, len = -1;
   if (*ipc_dir()) {
-#ifdef VEXA_STEAM_GAME
-    if (!strncmp(p, "/tmp/.steam", 11) || !strncmp(p, "/tmp/steam", 10)) len = snprintf(b, n, "%s/tmp%s", ipc_dir(), p + 4);
-#else
     if (under(p, "/tmp")) len = snprintf(b, n, "%s/tmp%s", ipc_dir(), p + 4);
     else if (under(p, "/var/tmp")) len = snprintf(b, n, "%s/tmp%s", ipc_dir(), p + 8);
-#endif
     if (len < 0 && under(p, "/dev/shm")) len = snprintf(b, n, "%s/shm%s", ipc_dir(), p + 8);
   }
   if (len < 0 && *usr_dir()) {
@@ -70,12 +55,6 @@ EXPORT int link(const char *a, const char *b) { return NEXT(link)(M(a), M(b)); }
 #define WRAP1(ret, name) EXPORT ret name(const char *p) { return NEXT(name)(M(p)); }
 #define WRAP2(ret, name, T) EXPORT ret name(const char *p, T a) { return NEXT(name)(M(p), a); }
 #define STAT(name) EXPORT int name(int v, const char *p, void *s) { return NEXT(name)(v, M(p), s); }
-#ifdef VEXA_STEAM_GAME
-EXPORT int stat(const char *p, void *s) { return NEXT(stat)(M(p), s); }
-EXPORT int stat64(const char *p, void *s) { return NEXT(stat64)(M(p), s); }
-EXPORT int lstat(const char *p, void *s) { return NEXT(lstat)(M(p), s); }
-EXPORT int lstat64(const char *p, void *s) { return NEXT(lstat64)(M(p), s); }
-#endif
 STAT(__xstat) STAT(__xstat64) STAT(__lxstat) STAT(__lxstat64)
 static int links_wanted(const char *p); static void *links_file(void);
 EXPORT void *fopen(const char *p, const char *m) { return links_wanted(p) ? links_file() : NEXT(fopen)(M(p), m); }
@@ -121,7 +100,6 @@ EXPORT int connect(int s, const void *a, u32 n) {
   if (a && n >= 16 && *(const u16 *)a == 2 && ((const u8 *)a)[4] == 127 && (!r || e == 115)) note_link(s, a);
   errno = e; return r;
 }
-#ifndef VEXA_STEAM_GAME
 // The client's interface can be driven from local port 8080. Every app on the phone could reach
 // that, so the port becomes a socket in VEXA's private folder. It never falls back to the port.
 extern int socket(int, int, int); extern int getsockname(int, void *, u32 *); extern int dup3(int, int, int);
@@ -141,9 +119,6 @@ EXPORT int bind(int s, const void *a, u32 n) {
   const u8 *b = a; if (*ipc_dir() && b && n >= 16 && (*(const u16 *)b == 2 || *(const u16 *)b == 10) && (b[2] << 8 | b[3]) == 8080) return open_door(s);
   struct address t; a = map_address(a, &n, &t); return NEXT(bind)(s, a, n);
 }
-#else
-EXPORT int bind(int s, const void *a, u32 n) { struct address t; a = map_address(a, &n, &t); return NEXT(bind)(s, a, n); }
-#endif
 EXPORT int shm_open(const char *name, int f, u32 mode) {
   if (!*ipc_dir()) return NEXT(shm_open)(name, f, mode);
   while (*name == '/') name++; char b[512]; snprintf(b, sizeof b, "%s/shm/%s", ipc_dir(), name); return NEXT(open)(b, f | O_CLOEXEC, mode);
@@ -153,11 +128,9 @@ EXPORT int shm_unlink(const char *name) {
   while (*name == '/') name++; char b[512]; snprintf(b, sizeof b, "%s/shm/%s", ipc_dir(), name); return NEXT(unlink)(b);
 }
 
-#ifndef VEXA_STEAM_GAME
 // GLib aborts when AT_SECURE is not in the auxiliary vector, which happens for a program started through the loader.
 extern unsigned long getauxval(unsigned long);
 EXPORT unsigned long getauxval(unsigned long type) { if (type == 23) { errno = 0; return 0; } return NEXT(getauxval)(type); }
-#endif
 
 // ---------------------------------------------------------------- SysV semaphores and shared memory
 enum { SETS = 1024, PER_SET = 32, UNDO = 256, SEGS = 512, LINKS = 512, MAGIC = 0x56585332 };
@@ -302,7 +275,6 @@ EXPORT int shmctl(int id, int cmd, void *buf) {
 extern int dprintf(int, const char *, ...);
 #define TRACE(...) do { if (getenv("VEXA_STEAM_TRACE")) dprintf(2, "[compat] " __VA_ARGS__); } while (0)
 
-#ifndef VEXA_STEAM_GAME
 // ---------------------------------------------------------------- names: $VEXA_DNS holds the phone's DNS servers
 extern int socket(int, int, int); extern ssize_t send(int, const void *, size_t, int); extern ssize_t recv(int, void *, size_t, int);
 extern int inet_pton(int, const char *, void *); extern const char *inet_ntop(int, const void *, char *, u32); struct pollfd { int fd; short events, revents; }; extern int poll(struct pollfd *, unsigned long, int);
@@ -414,7 +386,6 @@ EXPORT int sigprocmask(int how, const struct sigset *s, struct sigset *old) { st
 EXPORT int pthread_sigmask(int how, const struct sigset *s, struct sigset *old) { struct sigset c; return NEXT(pthread_sigmask)(how, without_sigsys(how, s, &c), old); }
 
 // ---------------------------------------------------------------- VEXA_STEAM_TRACE=1: say where a process died
-#if defined(__aarch64__)
 struct sigaction64 { void (*handler)(int, int *, char *); u32 mask[32]; int flags; void (*restorer)(void); };
 extern int sigaction(int, const struct sigaction64 *, struct sigaction64 *); extern int raise(int);
 static void name_address(const char *what, size_t at) {
@@ -443,8 +414,6 @@ EXPORT int sigaction(int sig, const struct sigaction64 *a, struct sigaction64 *o
   if (a && getenv("VEXA_STEAM_TRACE") && sig < 32 && (1u << sig & (1u << 4 | 1u << 5 | 1u << 6 | 1u << 7 | 1u << 8 | 1u << 11))) a = NULL;
   return NEXT(sigaction)(sig, a, old);
 }
-#endif
 extern void exit(int) __attribute__((noreturn));
 EXPORT void _exit(int code) { TRACE("pid %d _exit(%d) %s\n", getpid(), code, getenv("VEXA_STEAM_EXE")); NEXT(_exit)(code); __builtin_unreachable(); }
 EXPORT void exit(int code) { TRACE("pid %d exit(%d) %s\n", getpid(), code, getenv("VEXA_STEAM_EXE")); NEXT(exit)(code); __builtin_unreachable(); }
-#endif

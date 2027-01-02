@@ -36,12 +36,11 @@ adb("shell", "chmod 644 /data/local/tmp/cap.sh")
 loop = subprocess.Popen(["adb", "shell", f"run-as {PKG} sh /data/local/tmp/cap.sh"])
 time.sleep(0.5)
 env = ",".join([
-    "SteamAppId=90000011", "SteamGameId=90000011", "PROTON_NO_ESYNC=1", "PROTON_NO_FSYNC=1",
-    "PROTON_USE_XALIA=0", "PROTON_USE_ARM64=0",
+    "SteamAppId=90000011", "SteamGameId=90000011",
     "WINEDEBUG=" + WINEDEBUG.replace(",", "\\,"),
 ] + (sys.argv[3].split(";") if len(sys.argv) > 3 else []))
 cmd = ["am", "start", "-n", f"{PKG}/.runtime.HeadlessLaunchActivity",
-       "--es", "exe", (sys.argv[4] if len(sys.argv) > 4 else f"{ROOT}/proton-rootfs/opt/vexa/vexa_d3d11_clear.exe"),
+       "--es", "exe", (sys.argv[4] if len(sys.argv) > 4 else f"{ROOT}/tools/opt/vexa/vexa_d3d11_clear.exe"),
        "--ei", "width", "1280", "--ei", "height", "720", "--ei", "ttlMinutes", "4",
        "--esa", "env", env]
 shell_cmd = " ".join("'" + c.replace("'", "'\\''") + "'" for c in cmd)

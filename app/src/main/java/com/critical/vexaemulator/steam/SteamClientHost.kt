@@ -23,12 +23,12 @@ class SteamClientException(message: String) : Exception(message)
  * Valve's own ARM64 Linux Steam client, run beside a Windows game that insists on one.
  *
  * It draws on the game's X server, so that has to be up first, and the game has to wait until the
- * client is signed in: proton_session.py waits for the file this object leaves in the shared folder.
- * steam_loader.c and steam_compat.c make the client run on Android.
+ * client is signed in: RunProtonVexa waits for the file this object leaves in the shared folder.
+ * steam_loader.c and steam_compat.c make the client run on Android. The game's side is Valve's library
+ * for Android from the same client; Wine's lsteamclient loads it, and it reaches the client over TCP.
  */
 object SteamClientHost {
     private const val LOADER = "libvexasteamld.so"
-    private const val GAME_LIBRARY = "libvexa_steam_game.so"
     private const val INTERFACE_ID_BASE = 76561197960265728L
     private val loggedOn =
         Regex("""\[Logged On, [^]]*] \[U:1:(\d+)] RecvMsgClientLogOnResponse\(\) : processing complete""")
@@ -62,26 +62,36 @@ object SteamClientHost {
         File(shared, "shm").deleteRecursively()
         for (name in listOf("shm", "tmp")) File(shared, name).mkdirs()
         for (name in listOf("ready", "failed", "door")) File(shared, name).delete()
-        link(File(shared, "tmp/.X11-unix"), File(context.filesDir, "proton-rootfs/tmp/.X11-unix"))
+        link(File(shared, "tmp/.X11-unix"), File(context.filesDir, "${com.critical.vexaemulator.epic.LegendaryBackend.TOOLS}/tmp/.X11-unix"))
         File(client, ".cef-enable-remote-debugging").createNewFile()
         val steam = File(home(context), ".steam").apply { mkdirs() }
         for ((name, target) in mapOf("root" to "", "steam" to "", "sdk32" to "linux32", "sdk64" to "linux64", "sdkarm64" to "linuxarm64")) {
             link(File(steam, name), if (target.isEmpty()) client else File(client, target))
         }
-        // What Proton takes from "the Steam folder": its Windows parts, with the Linux parts of this client.
-        val game = File(context.filesDir, "steam-game").apply { mkdirs() }
-        val windows = File(context.filesDir, "steam-linux")
-        for (name in listOf("legacycompat", "steamclient.dll", "steamclient64.dll", "GameOverlayRenderer64.dll")) link(File(game, name), File(windows, name))
-        for (name in listOf("linux32", "linux64")) link(File(game, name), File(client, name))
-        return gameEnvironment(environment, shared.path, home(context).path, game.path)
+        return gameEnvironment(environment, shared.path, client.path)
     }
 
-    internal fun gameEnvironment(environment: List<String>, shared: String, home: String, client: String): List<String> {
-        val preload = environment.lastOrNull { it.startsWith("LD_PRELOAD=") }?.substringAfter('=').orEmpty()
-            .split(':', ' ').filter { it.isNotEmpty() && it != GAME_LIBRARY } + GAME_LIBRARY
+    /** What a game expects of an installed Steam: its Windows files in the prefix, the client's state in the home folder. */
+    fun furnish(context: Context, prefix: File, home: File) {
+        val client = folder(context)
+        val steam = File(prefix, "drive_c/Program Files (x86)/Steam").apply { mkdirs() }
+        val files = mapOf(
+            "steam.exe" to "legacycompat/SteamService.exe", "Steam.dll" to "legacycompat/Steam.dll",
+            "steamclient.dll" to "steamclient.dll", "steamclient64.dll" to "steamclient64.dll",
+            "GameOverlayRenderer64.dll" to "GameOverlayRenderer64.dll",
+        )
+        for ((name, source) in files) link(File(steam, name), File(client, source))
+        val state = File(home, ".steam").apply { mkdirs() }
+        for (name in listOf("steam.pid", "steam.token", "steam.pipe", "registry.vdf", "root", "steam")) {
+            link(File(state, name), File(home(context), ".steam/$name"))
+        }
+    }
+
+    internal fun gameEnvironment(environment: List<String>, shared: String, client: String): List<String> {
         val own = listOf(
-            "VEXA_STEAM_IPC=$shared", "VEXA_STEAM_HOME=$home", "VEXA_STEAM_CLIENT_PATH=$client",
-            "LD_PRELOAD=" + preload.joinToString(":"),
+            "VEXA_STEAM_IPC=$shared",
+            "STEAM_COMPAT_CLIENT_INSTALL_PATH=$client",
+            "WINE_ANDROID_STEAMCLIENT=$client/androidarm64/libsteamclient.so",
         )
         val keys = own.map { it.substringBefore('=') }.toSet()
         return environment.filterNot { it.substringBefore('=') in keys } + own

@@ -58,6 +58,7 @@ add_library(${CMAKE_PROJECT_NAME} SHARED
     runtime/surface_bridge.cpp
     runtime/frame_counter.cpp
     x11/x11_present.cpp
+    x11/gl_present.cpp
     x11/vulkan_wsi.cpp
     x11/direct_present.cpp
     x11/quarter_turn.cpp
@@ -248,12 +249,25 @@ foreach(VEXA_TURNING_TARGET vexa vexavulkan)
 endforeach()
 target_include_directories(vexavulkan PRIVATE ${FEX_ROOT}/External/Vulkan-Headers/include)
 target_link_libraries(vexavulkan android log dl)
-foreach(VEXA_WINE_TARGET vexaexec vexasysvshm vexaalsa vexasdl vexavulkan)
+# Desktop OpenGL: Wine's libEGL.so.1, and FEX's GL translator without the emulator. Its halves find each
+# other by hashes, so this one comes from the same FEX build as libGL-host.so.
+add_library(vexaegl SHARED
+    runtime/frame_counter.cpp protonvexa/egl.cpp x11/gl_present.cpp x11/x11_present.cpp x11/direct_present.cpp)
+target_link_libraries(vexaegl android log dl)
+add_library(vexagl SHARED protonvexa/native_guest.cpp)
+target_include_directories(vexagl PRIVATE
+    ${FEX_ROOT}/ThunkLibs/libGL ${FEX_BUILD}/Guest/gen ${FEX_ROOT}/ThunkLibs/libGL/include ${FEX_ROOT}/ThunkLibs/include)
+target_compile_definitions(vexagl PRIVATE BUILD_ANDROID=1 ARCHITECTURE_arm64=1 VEXA_NATIVE_GUEST=1)
+target_link_libraries(vexagl log dl)
+foreach(VEXA_WINE_TARGET vexaexec vexasysvshm vexaalsa vexasdl vexavulkan vexaegl vexagl)
     target_compile_features(${VEXA_WINE_TARGET} PRIVATE cxx_std_20)
     target_compile_options(${VEXA_WINE_TARGET} PRIVATE -O2 -g -fno-omit-frame-pointer -fvisibility=hidden -Wall -Wextra)
     # Wine's processes have no C++ runtime of ours on their library path.
     target_link_options(${VEXA_WINE_TARGET} PRIVATE -static-libstdc++ -Wl,--no-undefined)
 endforeach()
+# FEX's code, with the flags of its own build. It looks its entry points up by name.
+target_compile_options(vexagl PRIVATE -fwrapv -w -fvisibility=default)
+target_link_options(vexagl PRIVATE -Wl,-Bsymbolic)
 
 # Optimize VEXA-owned bridge code in native Debug builds as well. Keep debug
 # information and frame pointers for guest/native crash and CPU attribution.

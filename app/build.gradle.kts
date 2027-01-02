@@ -733,14 +733,12 @@ val prepareShaderTools by tasks.registering(Exec::class) {
         "src/main/jniLibs/arm64-v8a/libvexashaderreplay.so",
         "src/main/jniLibs/arm64-v8a/libvexashadermerge.so")
 }
-// Valve's ARM64 Steam client: what starts it in the app and joins games to it.
+// Valve's ARM64 Steam client: what starts it in the app.
 val prepareSteamHost by tasks.registering(Exec::class) {
     workingDir(rootProject.projectDir)
     val ndk = androidComponents.sdkComponents.ndkDirectory
     inputs.files(rootProject.file("scripts/build_steam_host.py"), fileTree("src/main/cpp/steamhost"))
-    outputs.files("src/main/jniLibs/arm64-v8a/libvexasteamld.so", "src/main/jniLibs/arm64-v8a/libvexasteamcompat.so",
-        "src/main/assets/compat/steam_game/x86_64/libvexa_steam_game.so",
-        "src/main/assets/compat/steam_game/i386/libvexa_steam_game.so")
+    outputs.files("src/main/jniLibs/arm64-v8a/libvexasteamld.so", "src/main/jniLibs/arm64-v8a/libvexasteamcompat.so")
     doFirst { commandLine(pythonExe, "scripts/build_steam_host.py", "--ndk", ndk.get().asFile.path) }
 }
 tasks.named("preBuild") { dependsOn(prepareShaderTools, prepareOpenAL, prepareSteamHost) }

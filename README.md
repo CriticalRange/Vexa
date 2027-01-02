@@ -12,7 +12,7 @@ Connect the phone with USB debugging on and run:
 ./gradlew assembleDebug
 ```
 
-This prepares the PC, builds, installs the app and completes everything on the phone: guest libraries, thunks, Proton, its Debian system, the Steam client libraries and Valve's ARM64 Steam client. It ends with a check that names any missing file. Only what differs is copied, and games, saves and logins are never removed. Tests are not part of this command.
+This prepares the PC, builds, installs the app and completes everything on the phone: guest libraries, thunks, Proton VEXA for Windows games, the tools for Epic and Valve's ARM64 Steam client. It ends with a check that names any missing file. Only what differs is copied, and games, saves and logins are never removed. Tests are not part of this command.
 
 - `-PVEXA_DEPLOY=OFF` builds without touching the phone.
 - `python scripts/deploy.py --runtime-only` pushes only changed guest libraries and thunks from the last build.
@@ -22,5 +22,5 @@ This prepares the PC, builds, installs the app and completes everything on the p
 - [Architecture](docs/ARCHITECTURE.md)
 - [Open work](TODO.md)
 - [Documentation index](docs/README.md)
-- [Proton integration and validation limits](docs/proton-integration.md)
+- [Windows games: Proton VEXA](docs/proton-integration.md)
 - [Unity display compatibility](docs/unity-display.md)

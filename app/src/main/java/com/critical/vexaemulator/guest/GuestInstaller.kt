@@ -151,68 +151,7 @@ object GuestInstaller {
     }
 
     @Synchronized
-    fun ensureCompatibilityHelper(context: Context, rootfs: File) {
-        val selected = rootfs.canonicalFile
-        require(selected.path.startsWith(context.filesDir.canonicalPath + File.separator)) {
-            "Compatibility helper rootfs must be app-private"
-        }
-        // Install launch support independently of the graphics content stamp.
-        // Prefixes and user-supplied Proton distributions are never restaged here.
-        val session = File(selected, "opt/vexa/proton_session.py")
-        // Install both guest ABIs into loader search directories. LD_PRELOAD uses
-        // the soname so Wine's 32-bit children never inherit a 64-bit ELF path.
-        for ((arch, multiarch) in listOf("x86_64" to "x86_64-linux-gnu", "i386" to "i386-linux-gnu")) {
-            for (helper in listOf("glxonce", "netif", "netaddr", "steam_game")) {
-                val library = File(selected, "usr/lib/$multiarch/libvexa_$helper.so")
-                val bytes = context.assets.open("compat/$helper/$arch/libvexa_$helper.so").use { it.readBytes() }
-                if (!library.isFile || !library.readBytes().contentEquals(bytes)) {
-                    library.parentFile?.mkdirs()
-                    library.writeBytes(bytes)
-                    library.setReadable(true, false)
-                }
-            }
-        }
-        // Wine uses the same ALSA/OpenAL bridge as native Linux games. Refresh
-        // the separate Proton rootfs too, without restaging prefixes or Wine.
-        for (multiarch in listOf("x86_64-linux-gnu", "i386-linux-gnu")) {
-            val audio = File(selected, "usr/lib/$multiarch/libasound.so.2").canonicalFile
-            require(audio.path.startsWith(selected.path + File.separator)) { "ALSA bridge path must remain inside rootfs" }
-            val audioBytes = context.assets.open("runtime/rootfs/usr/lib/$multiarch/libasound.so.2").use { it.readBytes() }
-            if (!audio.isFile || !audio.readBytes().contentEquals(audioBytes)) {
-                audio.parentFile?.mkdirs()
-                audio.writeBytes(audioBytes)
-                audio.setReadable(true, false)
-            }
-        }
-        for (name in listOf("proton_session.py", "rockstar_cef.py")) {
-            val helper = File(session.parentFile, name)
-            val bytes = context.assets.open("compat/$name").use { it.readBytes() }
-            if (!helper.isFile || !helper.readBytes().contentEquals(bytes)) {
-                helper.parentFile?.mkdirs()
-                helper.writeBytes(bytes)
-                helper.setReadable(true, false)
-            }
-        }
-    }
-
-    /** Every Windows game gets VEXA's DXVK, whatever its API or bitness; see [WindowsGraphics]. */
-    @Synchronized
-    fun ensureWindowsGraphics(context: Context, proton: File, appId: String, executable: File) {
-        val files = context.filesDir.canonicalFile
-        if (!proton.canonicalPath.startsWith(files.path + File.separator)) return
-        WindowsGraphics.install(
-            proton,
-            assets = { context.assets.list("compat/dxvk/$it").orEmpty().toList() },
-            read = { name -> context.assets.open("compat/dxvk/$name").use { it.readBytes() } },
-        )
-        executable.parentFile?.let {
-            WindowsGraphics.restoreGameFolder(it, File(files, "compatdata/$appId/graphics-before-vexa"))
-        }
-    }
-
-    @Synchronized
     fun ensureRuntime(context: Context, root: File = context.filesDir) {
-        ensureCompatibilityHelper(context, File(root, "rootfs"))
         val stamp = File(root, "runtime.stamp")
         // runtime/STAMP carries a content hash, so updated thunks/rootfs replace the old copy.
         val expected = runCatching {

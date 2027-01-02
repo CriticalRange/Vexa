@@ -1,4 +1,4 @@
-"""Build the VEXA DXVK DLLs for arm64ec, x86_64 and i386 from one source tree.
+"""Build the VEXA DXVK DLLs for arm64ec and i386 from one source tree.
 
 Meson is not needed. The source lists are read from the meson.build files, so a
 new .cpp or shader only has to be added there. Needs llvm-mingw, ninja and
@@ -24,7 +24,6 @@ TARGETS = {
     # DXVK takes its native ARM paths for arm64ec; the SSE flags must not be passed.
     # Every phone with a Vulkan 1.3 GPU has ARMv8.2, which gives inline LSE atomics.
     'arm64ec': ('arm64ec-w64-mingw32', ['-march=armv8.2-a'], []),
-    'x86_64': ('x86_64-w64-mingw32', ['-msse', '-msse2', '-msse3', '-mfpmath=sse'], []),
     # 32-bit Windows code only keeps the stack 4-byte aligned.
     'i386': ('i686-w64-mingw32', ['-msse', '-msse2', '-msse3', '-mfpmath=sse', '-mstack-alignment=4'],
              ['-Wl,--enable-stdcall-fixup', '-Wl,--kill-at']),

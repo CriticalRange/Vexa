@@ -348,18 +348,15 @@ namespace Vexa::Runtime::Init {
                                          }).c_str()
             );
         }
-        bool compatibilitySession = false;
         bool externalDisplay = false;
         bool x11Vulkan = false;
         bool needsSeccomp = paths.seccompFd >= 0;
         for (const auto &entry : launchEnv) {
-            if (entry == "VEXA_REAL_X11=1") compatibilitySession = true;
-            if (std::string_view(entry).starts_with("VEXA_COMPAT_SESSION=")) compatibilitySession = true;
-            if (entry == "VEXA_PROTON_DISPLAY_BACKEND=external-x11") externalDisplay = true;
+            if (entry == "VEXA_REAL_X11=1") externalDisplay = true;
             if (entry == "VEXA_X11_VULKAN=1") x11Vulkan = true;
             if (entry == "FEX_NEEDSSECCOMP=1") needsSeccomp = true;
         }
-        if (!WriteTextFile(appCfgPath, BuildAppTHunkConfigJson(paths, is64, compatibilitySession && externalDisplay, x11Vulkan))) {
+        if (!WriteTextFile(appCfgPath, BuildAppTHunkConfigJson(paths, is64, externalDisplay, x11Vulkan))) {
             VEXA_LOGW(
                     env,
                     "FEX",
@@ -410,8 +407,7 @@ namespace Vexa::Runtime::Init {
         std::error_code xkb_dir_error;
         std::filesystem::create_directories(paths.rootfs + "/usr/share/X11/xkb", xkb_dir_error);
         // Android gives apps neither /tmp nor /dev/shm, so FEX maps both into the
-        // rootfs. Proton creates them before it starts; native guests need them
-        // too (POSIX semaphores, shared memory and temporary files).
+        // rootfs. Guests need them (POSIX semaphores, shared memory and temporary files).
         for (const auto *directory : {"/tmp", "/dev/shm"}) {
             const auto path = paths.rootfs + directory;
             std::error_code directoryError;

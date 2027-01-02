@@ -40,7 +40,11 @@ public final class LorieView extends SurfaceView implements SurfaceHolder.Callba
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int id) { updateRefreshRate(); }
         @Override public void onDisplayRemoved(int id) { updateRefreshRate(); }
-        @Override public void onDisplayChanged(int id) { updateRefreshRate(); }
+        @Override public void onDisplayChanged(int id) {
+            updateRefreshRate();
+            // VEXA: the display may turn only after the view has its new size.
+            if (getWidth() > 0) tellSurface(true);
+        }
     };
     private void updateRefreshRate() {
         if (released || mNativeContext == 0) return;

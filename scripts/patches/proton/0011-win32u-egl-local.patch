@@ -1,0 +1,18 @@
+win32u: keep the names of the EGL library to itself.
+
+On Android libEGL.so.1 is VEXA's own library on top of the driver's. Opened with RTLD_GLOBAL, its functions would
+take the place of the driver's in every library loaded later, among them the one that has to call the driver. All
+users of egl_handle look functions up with dlsym() or eglGetProcAddress().
+
+diff --git a/dlls/win32u/opengl.c b/dlls/win32u/opengl.c
+--- a/dlls/win32u/opengl.c
++++ b/dlls/win32u/opengl.c
+@@ -1441,7 +1441,7 @@ static BOOL egl_init( const struct opengl_driver_funcs **driver_funcs )
+         return FALSE;
+     }
+ 
+-    if (!(funcs->egl_handle = dlopen( SONAME_LIBEGL, RTLD_NOW | RTLD_GLOBAL )))
++    if (!(funcs->egl_handle = dlopen( SONAME_LIBEGL, RTLD_NOW | RTLD_LOCAL )))
+     {
+         ERR( "Failed to load %s: %s\n", SONAME_LIBEGL, dlerror() );
+         return FALSE;

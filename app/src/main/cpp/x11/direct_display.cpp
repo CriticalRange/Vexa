@@ -231,7 +231,10 @@ public:
 
     bool Attach() {
         std::lock_guard lock(viewMutex);
-        if (!view || !viewTurned || mailbox->event < 0) return false;
+        if (!view || !viewTurned || mailbox->event < 0) {
+            Log("refused a game: %s", !view ? "no view" : "the display is upright");
+            return false;
+        }
         generation = viewGeneration;
         for (auto &slot : active) if (slot.expired()) {
             slot = mailbox;

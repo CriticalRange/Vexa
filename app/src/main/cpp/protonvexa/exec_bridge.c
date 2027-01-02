@@ -341,7 +341,8 @@ EXPORT int connect(int fd, const struct sockaddr *address, socklen_t size) {
         char name[sizeof local->sun_path + 1] = {0};
         const size_t skip = local->sun_path[0] ? 0 : 1;
         memcpy(name, local->sun_path + skip, size - start - skip);
-        if (strstr(name, "/.X11-unix/X")) {
+        // X0.vexa next to ours takes the frames that go straight to Android (direct_present.h).
+        if (strstr(name, "/.X11-unix/X") && strncmp(name, x11_socket, strlen(x11_socket))) {
             struct sockaddr_un ours = {.sun_family = AF_UNIX};
             memcpy(ours.sun_path, x11_socket, sizeof x11_socket);
             return syscall(__NR_connect, fd, &ours, sizeof ours);
@@ -383,6 +384,11 @@ static int replace_with_anonymous(void *address, size_t size, int protection) {
 EXPORT int mprotect(void *address, size_t size, int protection) {
     if (!syscall(__NR_mprotect, address, size, protection)) return 0;
     if (errno != EACCES || !(protection & PROT_EXEC)) return -1;
+    // Nor may the stack in use become executable (execstack). Wine asks for it when a program turns off data
+    // execution prevention and all its memory becomes executable; no code ever runs from Wine's own stack.
+    const uintptr_t stack = (uintptr_t)__builtin_frame_address(0);
+    if (stack >= (uintptr_t)address && stack - (uintptr_t)address < size)
+        return (int)syscall(__NR_mprotect, address, size, protection & ~PROT_EXEC);
     if (!replace_with_anonymous(address, size, protection)) {
         static atomic_bool reported;
         if (!atomic_exchange(&reported, true)) trace("[VEXA][EXEC] pid=%d changed file pages moved to anonymous memory\n", getpid());

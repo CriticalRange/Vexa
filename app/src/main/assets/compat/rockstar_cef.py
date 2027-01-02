@@ -62,7 +62,7 @@ def _copy_checked(source, destination, expected, patches=()):
 
 def prepare(data):
     data = Path(data).resolve()
-    if data.name != COMPAT_ID or data.parent.name != "compatdata":
+    if data.name != COMPAT_ID or data.parent.name != "compatdata-vexa":
         raise ValueError("Rockstar CEF compatibility requires the GTA Epic prefix")
     target = data / "pfx/drive_c/Program Files/Rockstar Games/Social Club/libcef.dll"
     _private_file(target, data)

@@ -3,7 +3,6 @@ package com.critical.vexaemulator.epic
 import android.content.Context
 import android.system.Os
 import com.critical.vexaemulator.guest.GuestInstaller
-import com.critical.vexaemulator.runtime.CompatibilitySettings
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
@@ -15,10 +14,17 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+
+/** A failure whose message is written for the user. */
+class EpicException(message: String) : Exception(message)
 
 /** Nonvisual store operations only. Games are always launched by GameActivity. */
 object LegendaryBackend {
+    /** A small Linux system for what VEXA itself needs: Python for Epic, keyboard data for the X server. */
+    const val TOOLS = "tools"
+    private const val PYTHON = "usr/bin/python3.11"
     private val gate = Mutex()
     @Volatile private var active: Process? = null
     @Volatile private var groupFile: File? = null
@@ -27,11 +33,9 @@ object LegendaryBackend {
     fun games(context: Context) = File(context.filesDir, "guests")
 
     fun rootfs(context: Context): File {
-        val path = CompatibilitySettings.environment(context)
-            .lastOrNull { it.startsWith("VEXA_PROTON_ROOTFS=") }?.substringAfter('=')?.takeIf { it.isNotBlank() }
-        val root = File(path ?: File(context.filesDir, "proton-rootfs").path).canonicalFile
-        require(root.path.startsWith(context.filesDir.canonicalPath + File.separator) && root.isDirectory) {
-            "Install the Proton runtime before connecting Epic Games."
+        val root = File(context.filesDir, TOOLS).canonicalFile
+        if (!File(root, PYTHON).isFile) {
+            throw EpicException("VEXA's Python is not on this phone. Connect it to the PC and build VEXA again.")
         }
         return root
     }
@@ -70,7 +74,7 @@ object LegendaryBackend {
                 check(temporary.renameTo(target)) { "Could not install Epic backend" }
             } finally { temporary.deleteRecursively() }
         }
-        for (name in listOf("epic_backend.py", "epic_network.py", "epic_cli.py")) {
+        for (name in listOf("epic_backend.py", "epic_network.py", "epic_cli.py", "rockstar_cef.py")) {
             val helper = File(root, "opt/vexa/$name")
             helper.parentFile?.mkdirs()
             val bytes = context.assets.open("compat/$name").use { it.readBytes() }
@@ -92,7 +96,39 @@ object LegendaryBackend {
         process.destroy()
     }
 
-    suspend fun call(context: Context, action: String, fields: JSONObject = JSONObject()): JSONObject = gate.withLock {
+    suspend fun call(context: Context, action: String, fields: JSONObject = JSONObject()): JSONObject =
+        gate.withLock { run(context, action, fields) }
+
+    /**
+     * Signs the game in and returns the environment that tells the runtime what to start. The one-time
+     * code is only in the private file named there, which the runtime deletes as it reads it.
+     */
+    suspend fun prepareLaunch(context: Context, appName: String, data: File, environment: List<String>): List<String> {
+        fun value(key: String) = environment.lastOrNull { it.startsWith("$key=") }?.substringAfter('=')
+        val folder = File(context.noBackupFilesDir, "epic-launch")
+        // A download holds the lock for as long as it takes.
+        withTimeoutOrNull(20_000) { gate.lock(); true }
+            ?: throw EpicException("Epic is still busy with a download. Wait for it or stop it, then start the game again.")
+        try {
+            folder.deleteRecursively()
+            folder.mkdirs()
+            Os.chmod(folder.path, 448)
+            val file = File(folder, UUID.randomUUID().toString())
+            val fields = JSONObject().put("appName", appName).put("data", data.path).put("launchFile", file.path)
+                .put("offline", value("VEXA_EPIC_OFFLINE") == "1").put("parent", value("VEXA_EPIC_PARENT") == "1")
+                .put("prerequisite", value("VEXA_EPIC_PREREQUISITE").orEmpty())
+            try {
+                run(context, "launch", fields)
+            } catch (error: IllegalStateException) {
+                throw error as? kotlinx.coroutines.CancellationException ?: EpicException(error.message ?: "Epic operation failed")
+            }
+            return environment.filterNot { it.startsWith("VEXA_EPIC_") } + "VEXA_EPIC_LAUNCH=${file.path}"
+        } finally {
+            gate.unlock()
+        }
+    }
+
+    private suspend fun run(context: Context, action: String, fields: JSONObject): JSONObject =
         withContext(Dispatchers.IO) {
             currentCoroutineContext().ensureActive()
             val root = rootfs(context)
@@ -110,8 +146,7 @@ object LegendaryBackend {
             Os.chmod(request.path, 384)
             val native = context.applicationInfo.nativeLibraryDir
             val loader = "$native/libvexaloader.so"
-            val python = File(root, "usr/bin/python3.11")
-            require(python.isFile) { "Epic backend needs the installed Linux Python 3.11 runtime" }
+            val python = File(root, PYTHON)
             val builder = ProcessBuilder(loader, "--vexa-start", python.path,
                 File(root, "opt/vexa/epic_backend.py").path, request.path, result.path)
                 .directory(task).redirectOutput(File("/dev/null")).redirectError(File("/dev/null"))
@@ -146,7 +181,7 @@ object LegendaryBackend {
                     check(System.nanoTime() < limit) { "Epic operation timed out. Check connection and retry." }
                 }
                 currentCoroutineContext().ensureActive()
-                check(result.isFile) { "Epic backend could not start. Check the installed Proton runtime." }
+                check(result.isFile) { "Epic backend could not start. Open logs for details." }
                 val response = JSONObject(result.readText())
                 check(response.optBoolean("ok")) { response.optString("message", "Epic operation failed") }
                 response.getJSONObject("data")
@@ -165,5 +200,4 @@ object LegendaryBackend {
                 task.deleteRecursively()
             }
         }
-    }
 }

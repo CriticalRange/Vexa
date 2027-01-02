@@ -2,7 +2,6 @@
 
   libvexasteamld.so      the program in the APK that starts the client (Android code, no libc)
   libvexasteamcompat.so  preloaded into the client (ARM64 glibc code)
-  libvexa_steam_game.so  preloaded into emulated games that use the client (x86-64 and i386)
 
 Nothing is downloaded: the glibc libraries are linked against stand-ins made here.
 """
@@ -17,7 +16,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "app/src/main/cpp/steamhost"
 NATIVE = ROOT / "app/src/main/jniLibs/arm64-v8a"
-GAMES = ROOT / "app/src/main/assets/compat/steam_game"
 COMMON = ["-O2", "-fPIC", "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fvisibility=hidden", "-Wall",
           "-Werror", "-Wno-misleading-indentation", "-Wno-incompatible-library-redeclaration", "-nostdlib", "-fuse-ld=lld"]
 # Programs that do not load these themselves (bash, lsof) still need them for the preload library.
@@ -63,12 +61,6 @@ def main():
         run(clang, *compat, f"-Wl,-soname,{host.name},-z,defs", SOURCE / "steam_compat.c", *stubs, "-o", host)
         outputs[NATIVE / host.name] = host
 
-        for arch in ("x86_64", "i386"):
-            game = work / arch / "libvexa_steam_game.so"
-            game.parent.mkdir()
-            run(clang, f"--target={arch}-linux-gnu", "-DVEXA_STEAM_GAME", *COMMON, "-shared",
-                f"-Wl,--hash-style=gnu,-soname,{game.name}", SOURCE / "steam_compat.c", "-o", game)
-            outputs[GAMES / arch / game.name] = game
         for target, built in outputs.items():
             data = built.read_bytes()
             if not target.is_file() or target.read_bytes() != data:

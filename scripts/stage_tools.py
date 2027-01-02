@@ -1,23 +1,15 @@
 #!/usr/bin/env python3
-"""Build an isolated Debian Wine/Proton support rootfs; never touches app assets.
+"""Build files/tools: the small Debian system VEXA itself runs under FEX.
 
-  python scripts/stage_wine_runtime.py --work third_party/wine-runtime
-  python scripts/stage_wine_runtime.py --arch i386 --work third_party/wine-runtime-i386
+  python scripts/stage_tools.py --work third_party/device-runtime/tools
 
-First run resolves Depends and Pre-Depends from Debian bookworm/main over HTTPS,
-then saves a version/SHA256 lock. Subsequent runs replay that lock and verify all
-cached archives. --resolve refreshes the lock; use a new --work for a new build.
-This is extraction, not dpkg installation: maintainer scripts are never executed.
-Recommends are excluded. Missing alternatives/version constraints fail explicitly.
-Manual/info pages and systemd units are omitted (names unsupported on Windows).
-Repository metadata is transported with TLS and hash-pinned in the local lock;
-OpenPGP signature verification is NOT performed by this helper. For production,
-review/check the lock against authenticated Debian Release metadata separately.
+It has Python 3.11 for the Epic tools and the keyboard data of the X server, nothing for games. deploy.py
+calls this. The packages come from Debian bookworm/main over HTTPS and are pinned by version and SHA256 in
+debian-bookworm-tools.lock.json; --resolve pins the current versions instead (needs a new --work).
+Packages are only unpacked: their scripts never run. Repository signatures are not checked.
 
-proton-rootfs.tar preserves Unix modes and symbolic links for Android extraction.
-The Windows proton-rootfs directory materializes symlinks for host-side inspection;
-use the tar, not adb push of that directory, to deploy the original Unix layout.
-No adb, guest binary, user shell command, package script or emulator is executed.
+tools.tar keeps Unix modes and links for the phone. The root directory beside it has copies instead of links,
+for looking at on Windows.
 """
 
 import argparse
@@ -36,20 +28,10 @@ import urllib.request
 
 MIRROR = "https://deb.debian.org/debian/"
 INDEX = MIRROR + "dists/bookworm/main/binary-amd64/Packages.xz"
-SEEDS = """base-files bash dash coreutils findutils grep sed tar gzip xz-utils
-python3 python3-venv libgcc-s1 libstdc++6 libc6 libnss-resolve
-libx11-6 libx11-xcb1 libxcb1 libxcb-render0 libxcb-shm0 libxcb-randr0
-libxcb-xfixes0 libxcb-xinput0 libxcb-sync1 libxcb-present0 libxcb-dri3-0
-libxcb-dri2-0 libxcb-glx0 libxcb-shape0 libxkbcommon0 libxkbcommon-x11-0
-libxext6 libxrandr2 libxrender1 libxcursor1 libxinerama1 libxi6 libxfixes3
-libxcomposite1 libxxf86vm1 libxdamage1 libxss1 xkb-data xfonts-base
-fonts-dejavu-core fontconfig libfreetype6 libfontconfig1 libpng16-16
-libgl1 libglx-mesa0 libgl1-mesa-dri libegl1 libegl-mesa0 libglu1-mesa
-libvulkan1 mesa-vulkan-drivers mesa-utils x11-utils x11-xserver-utils
-libfaudio0 libpulse0 libasound2 libasound2-plugins libgnutls30 libkrb5-3
-libgssapi-krb5-2 libldap-2.5-0 libdbus-1-3 libudev1 libusb-1.0-0
-libunwind8 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0
-gstreamer1.0-plugins-base ca-certificates""".split()
+# Exactly these: their dependencies would bring Perl, dpkg and a login system.
+PACKAGES = """python3.11 python3.11-minimal libpython3.11-minimal libpython3.11-stdlib libc6 libgcc-s1 libstdc++6
+zlib1g libssl3 libffi8 libexpat1 libbz2-1.0 liblzma5 libsqlite3-0 libuuid1 libcrypt1 libdb5.3 libtinfo6
+libncursesw6 libreadline8 media-types xkb-data""".split()
 EXCLUDED = ("usr/share/man/", "usr/share/info/", "lib/systemd/system/",
             "usr/lib/systemd/system/", "lib/systemd/user/", "usr/lib/systemd/user/")
 
@@ -95,112 +77,6 @@ def parse_packages(text, architecture="amd64"):
         if "Filename" in fields and fields.get("Architecture") in (architecture, "all"):
             packages[fields["Package"]] = fields
     return packages
-
-
-def version_compare(a, b):
-    """Debian epoch/upstream/revision ordering, including the special tilde."""
-    def split(value):
-        epoch, _, rest = value.partition(":")
-        if not rest:
-            epoch, rest = "0", epoch
-        upstream, separator, revision = rest.rpartition("-")
-        return int(epoch), upstream if separator else rest, revision if separator else "0"
-
-    def order(char):
-        if char == "~":
-            return -1
-        if not char:
-            return 0
-        if char.isalpha():
-            return ord(char)
-        return ord(char) + 256
-
-    def part(x, y):
-        while x or y:
-            while (x and not x[0].isdigit()) or (y and not y[0].isdigit()):
-                cx = x[0] if x and not x[0].isdigit() else ""
-                cy = y[0] if y and not y[0].isdigit() else ""
-                if order(cx) != order(cy):
-                    return 1 if order(cx) > order(cy) else -1
-                if cx:
-                    x = x[1:]
-                if cy:
-                    y = y[1:]
-            nx = re.match(r"\d*", x).group()
-            ny = re.match(r"\d*", y).group()
-            vx, vy = nx.lstrip("0"), ny.lstrip("0")
-            if len(vx) != len(vy):
-                return 1 if len(vx) > len(vy) else -1
-            if vx != vy:
-                return 1 if vx > vy else -1
-            x, y = x[len(nx):], y[len(ny):]
-        return 0
-
-    ea, ua, ra = split(a)
-    eb, ub, rb = split(b)
-    return (1 if ea > eb else -1) if ea != eb else (part(ua, ub) or part(ra, rb))
-
-
-RELATION = re.compile(r"^([a-z0-9][a-z0-9+.-]*)(?::(?:any|native|amd64|i386))?(?:\s*\((<<|<=|=|>=|>>)\s*([^()]+)\))?$")
-
-
-def relation(expression):
-    match = RELATION.fullmatch(expression.strip())
-    if not match:
-        raise ValueError(f"unsupported binary dependency syntax: {expression}")
-    return match.groups()
-
-
-def satisfies(actual, operator, wanted):
-    if not operator:
-        return True
-    compared = version_compare(actual, wanted)
-    return {"<<": compared < 0, "<=": compared <= 0, "=": compared == 0,
-            ">=": compared >= 0, ">>": compared > 0}[operator]
-
-
-def resolve(packages):
-    selected = {}
-    providers = {}
-    for package in packages.values():
-        for entry in package.get("Provides", "").split(","):
-            if entry.strip():
-                name, _, version = relation(entry)
-                providers.setdefault(name, []).append((package, version))
-
-    def choose(expression):
-        name, operator, version = relation(expression)
-        package = packages.get(name)
-        if package and satisfies(package["Version"], operator, version):
-            return package
-        for provider, provided_version in providers.get(name, []):
-            if not operator or (provided_version and satisfies(provided_version, operator, version)):
-                return provider
-        return None
-
-    def add(package):
-        if package["Package"] in selected:
-            return
-        selected[package["Package"]] = package
-        for field in ("Pre-Depends", "Depends"):
-            for clause in package.get(field, "").split(","):
-                if not clause.strip():
-                    continue
-                candidates = [choose(expression) for expression in clause.split("|")]
-                available = [candidate for candidate in candidates if candidate]
-                if not available:
-                    raise ValueError(f"unresolved {package['Package']} {field}: {clause}")
-                add(next((candidate for candidate in available if candidate["Package"] in selected), available[0]))
-
-    for name in SEEDS:
-        if name not in packages:
-            raise ValueError(f"seed not in index: {name}")
-        add(packages[name])
-    # Essential packages can be omitted from Depends by Debian policy.
-    for package in packages.values():
-        if package.get("Essential") == "yes":
-            add(package)
-    return [selected[name] for name in sorted(selected)]
 
 
 def deb_data(path):
@@ -280,21 +156,6 @@ def resolve_link(name, members):
     return "/".join(resolved)
 
 
-def overlay_alsa_bridge(root, members):
-    """Replace Debian libasound with the VEXA OpenAL bridge when it has been built."""
-    bridge = Path(__file__).resolve().parents[1] / "guest-tests" / "audio" / "libasound.so.2"
-    name = "usr/lib/x86_64-linux-gnu/libasound.so.2.0.0"
-    target = root / name
-    if not bridge.is_file() or not target.is_file():
-        print("ALSA bridge overlay skipped", flush=True)
-        return
-    shutil.copy2(bridge, target)
-    member = members.get(name)
-    if member is not None and member.isfile():
-        member.size = target.stat().st_size
-    print("overlaid VEXA ALSA bridge onto " + name, flush=True)
-
-
 def stage_ca_bundle(root, members):
     # ca-certificates normally creates this in its maintainer script. We only
     # extract packages, so create the bundle from the shipped public roots.
@@ -315,39 +176,27 @@ def stage_ca_bundle(root, members):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--work", type=Path, required=True, help="isolated build/cache directory")
-    parser.add_argument("--arch", choices=("amd64", "i386"), default="amd64")
     parser.add_argument("--resolve", action="store_true", help="resolve fresh package index (existing rootfs is refused)")
     args = parser.parse_args()
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    architecture = args.arch
-    index_url = MIRROR + f"dists/bookworm/main/binary-{architecture}/Packages.xz"
-    global SEEDS
-    if architecture == "i386":
-        SEEDS = """libc6 libgcc-s1 libstdc++6 libx11-6 libx11-xcb1 libxcb1 libxcb-render0 libxcb-shm0
-        libxcb-randr0 libxcb-xfixes0 libxcb-xinput0 libxcb-sync1 libxcb-present0 libxcb-dri3-0 libxcb-dri2-0
-        libxcb-glx0 libxcb-shape0 libxkbcommon0 libxkbcommon-x11-0 libxext6 libxrandr2 libxrender1
-        libxcursor1 libxinerama1 libxi6 libxfixes3 libxcomposite1 libxxf86vm1 libxdamage1 libxss1
-        libfreetype6 libfontconfig1 libpng16-16 libgl1 libglx-mesa0 libgl1-mesa-dri libegl1 libegl-mesa0
-        libglu1-mesa libvulkan1 libfaudio0 libpulse0 libasound2 libgnutls30 libkrb5-3 libgssapi-krb5-2
-        libldap-2.5-0 libdbus-1-3 libudev1 libusb-1.0-0 libunwind8 libgstreamer1.0-0
-        libgstreamer-plugins-base1.0-0""".split()
-    lock_path = work / f"debian-bookworm-{architecture}.lock.json"
-    root = work / "proton-rootfs"
+    lock_path = work / "debian-bookworm-tools.lock.json"
+    root = work / "root"
     if root.exists():
         parser.error(f"refusing to overwrite existing rootfs: {root}; use a new --work directory")
     if args.resolve or not lock_path.exists():
-        index_path = fetch(index_url, work / "Packages.xz")
-        packages = resolve(parse_packages(lzma.decompress(index_path.read_bytes()).decode("utf-8"), architecture))
-        lock = {"schema_version": 1, "distribution": "Debian bookworm", "architecture": architecture,
-                "index_url": index_url, "index_sha256": sha256(index_path), "transport": "HTTPS",
-                "signature_verified": False, "seeds": SEEDS,
+        index_path = fetch(INDEX, work / "Packages.xz")
+        index = parse_packages(lzma.decompress(index_path.read_bytes()).decode("utf-8"))
+        packages = [index[name] for name in PACKAGES]
+        lock = {"schema_version": 1, "distribution": "Debian bookworm", "architecture": "amd64",
+                "index_url": INDEX, "index_sha256": sha256(index_path), "transport": "HTTPS",
+                "signature_verified": False, "seeds": PACKAGES,
                 "packages": [{key: package[key] for key in ("Package", "Version", "Architecture", "Filename", "SHA256", "Size")}
                              for package in packages]}
         lock_path.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
     else:
         lock = json.loads(lock_path.read_text(encoding="utf-8"))
-        if lock.get("schema_version") != 1 or lock.get("architecture") != architecture:
+        if lock.get("schema_version") != 1 or lock.get("architecture") != "amd64":
             parser.error("unsupported lock schema/architecture")
     packages = lock["packages"]
     print(f"Locked {len(packages)} packages, {sum(int(p['Size']) for p in packages) / 1048576:.1f} MiB compressed", flush=True)
@@ -393,9 +242,7 @@ def main():
             else:
                 unresolved.append(name)
     (work / "rootfs-links.json").write_text(json.dumps(links, indent=2) + "\n", encoding="utf-8")
-    if architecture == "amd64":
-        overlay_alsa_bridge(root, members)
-    output = work / "proton-rootfs.tar"
+    output = work / "tools.tar"
     with tarfile.open(output, "w", format=tarfile.PAX_FORMAT) as archive:
         for name, member in sorted(members.items(), key=lambda item: (
                 0 if item[1].isdir() else 2 if item[1].islnk() else 1,

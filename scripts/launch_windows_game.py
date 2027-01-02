@@ -1,7 +1,7 @@
-"""Launch a Windows executable through GameActivity (real X11 + Proton).
+"""Launch a Windows executable through GameActivity (real X11 + Proton VEXA).
 
 The X screen stays 1280x720. Usage:
-  python scripts/launch_windows_game.py <exe path inside app files or file name under proton-rootfs/opt/vexa> [KEY=VALUE ...]
+  python scripts/launch_windows_game.py <exe path inside app files or file name under tools/opt/vexa> [KEY=VALUE ...]
 """
 import subprocess
 import sys
@@ -10,14 +10,10 @@ PKG = "com.critical.vexaemulator"
 ROOT = f"/data/user/0/{PKG}/files"
 exe = sys.argv[1]
 if not exe.startswith("/"):
-    exe = f"{ROOT}/proton-rootfs/opt/vexa/{exe}"
+    exe = f"{ROOT}/tools/opt/vexa/{exe}"
 env = [
     "SteamAppId=90000011",
     "SteamGameId=90000011",
-    "PROTON_NO_ESYNC=1",
-    "PROTON_NO_FSYNC=1",
-    "PROTON_USE_XALIA=0",
-    "PROTON_USE_ARM64=0",
     *sys.argv[2:],
 ]
 
@@ -37,7 +33,7 @@ print(sh(
     "am", "start", "-n", f"{PKG}/.GameActivity",
     "--ez", "directLaunch", "true",
     "--es", "directExecutable", exe,
-    "--es", "directRootfs", f"{ROOT}/proton-rootfs",
+    "--es", "directRootfs", f"{ROOT}/tools",
     "--es", "directThunkHost", f"{ROOT}/thunks/host",
     "--es", "directThunkGuest", f"{ROOT}/thunks/guest",
     "--es", "directWorkdir", workdir,

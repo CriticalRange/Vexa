@@ -1,4 +1,4 @@
-"""Stage the DXVK built by build_dxvk_all.py for arm64ec, x86_64 and i386.
+"""Stage the DXVK built by build_dxvk_all.py for arm64ec and i386.
 
   python scripts/build_dxvk_all.py
   python scripts/stage_dxvk_runtime.py
@@ -20,7 +20,7 @@ DESTINATION = ROOT / 'app/src/main/assets/compat/dxvk'
 PATCH = ROOT / 'scripts/patches/dxvk-vexa.patch'
 DLLS = ('d3d8.dll', 'd3d9.dll', 'd3d10core.dll', 'd3d11.dll', 'dxgi.dll')
 # ARM64EC libraries claim to be x86-64. Only their load configuration tells them apart.
-MACHINES = {'arm64ec': 0x8664, 'x86_64': 0x8664, 'i386': 0x14c}
+MACHINES = {'arm64ec': 0x8664, 'i386': 0x14c}
 
 
 def sha(path):

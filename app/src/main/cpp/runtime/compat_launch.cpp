@@ -65,9 +65,6 @@ std::string GuestPath(const std::string &rootfs, const std::string &path) {
 Result Failure(Code code, std::string reason, std::string detail = {}) {
     return Result::Failure(code, Phase::Preflight, std::move(reason), std::move(detail));
 }
-bool Digits(const std::string &s) {
-    return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos;
-}
 std::string NewToken() {
     unsigned char bytes[16];
     const int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
@@ -160,7 +157,8 @@ Result RunSession(JNIEnv *jni, const std::string &loader, const std::string &tok
         if (error) return Failure(Code::CompatibilitySpawnFailed, "Cannot spawn Proton process", strerror(error));
         VEXA_LOGI(jni, "PROTON", "Separate Proton session started", Vexa::Log::AddFields({
             Vexa::Log::F("pid", pid), Vexa::Log::F("guardPid", guardian.guard.pid),
-            Vexa::Log::F("program", step.command.back()), Vexa::Log::F("compatdata", data)}).c_str());
+            // Not the arguments: those of an Epic game contain its sign-in code.
+            Vexa::Log::F("program", step.command.size() > 2 ? step.command[2] : step.command.front()), Vexa::Log::F("compatdata", data)}).c_str());
         int status = 0;
         pid_t waited;
         do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
@@ -202,179 +200,27 @@ Result InstallModules(const std::string &runtime, const std::string &prefix, con
     return Result::Success(Phase::Preflight);
 }
 
-Result RunProton(JNIEnv *jni, const Vexa::Common::Paths &paths,
-                 std::vector<std::string> env, const std::vector<std::string> &args) {
-    auto proton = Value(env, "VEXA_PROTON_PATH");
-    auto client = Value(env, "VEXA_STEAM_CLIENT_PATH");
-    auto appId = Value(env, "SteamAppId");
-    auto compatId = Value(env, "VEXA_COMPAT_ID");
-    const bool epic = !Value(env, "VEXA_EPIC_APP").empty();
-    if (epic) {
-        if (compatId.size() != 37 || compatId.compare(0, 5, "epic-") != 0 ||
-            compatId.find_first_not_of("0123456789abcdef", 5) != std::string::npos)
-            return Failure(Code::BadCompatibilityConfig, "Epic launch needs a valid store-specific compatibility identity");
-        appId = "0"; // Proton bookkeeping only; never a fabricated Steam entitlement.
-        Set(env, "SteamAppId", appId);
-    } else {
-        if (!Digits(appId) || appId.find_first_not_of('0') == std::string::npos)
-            return Failure(Code::BadCompatibilityConfig, "Steam PE launch needs a nonzero numeric SteamAppId");
-        compatId = appId;
+// SteamClientHost leaves one of two files when Valve's client is signed in or could not be.
+Result WaitForSteam(const std::string &shared) {
+    for (int i = 0; i < 90 * 5; ++i) {
+        if (sessionCancelled.load()) return Failure(Code::CompatibilitySpawnFailed, "Compatibility launch cancelled");
+        if (access((shared + "/ready").c_str(), F_OK) == 0) return Result::Success(Phase::Preflight);
+        if (access((shared + "/failed").c_str(), F_OK) == 0) break;
+        usleep(200000);
     }
-    if (proton.empty() || proton.front() != '/' || client.empty() || client.front() != '/')
-        return Failure(Code::BadCompatibilityConfig, "Set absolute VEXA_PROTON_PATH and VEXA_STEAM_CLIENT_PATH");
-    auto compatRootfs = Value(env, "VEXA_PROTON_ROOTFS");
-    if (compatRootfs.empty()) compatRootfs = paths.rootfs;
-    if (compatRootfs.front() != '/' || !Vexa::Common::IsReadableDir(compatRootfs))
-        return Failure(Code::BadCompatibilityConfig, "Proton rootfs must be an installed absolute directory", compatRootfs);
-    proton = GuestPath(compatRootfs, proton);
-    client = GuestPath(compatRootfs, client);
-    if (!Vexa::Common::IsReadableFile(proton + "/proton") ||
-        !Vexa::Common::IsReadableFile(proton + "/filelock.py") ||
-        !Vexa::Common::IsReadableFile(proton + "/version") ||
-        Vexa::Runtime::DetectExecutableFormat(proton + "/files/bin/wineserver") != ExecutableFormat::Elf64 ||
-        (Vexa::Runtime::DetectExecutableFormat(proton + "/files/bin/wine64") != ExecutableFormat::Elf64 &&
-         Vexa::Runtime::DetectExecutableFormat(proton + "/files/bin/wine") != ExecutableFormat::Elf64))
-        return Failure(Code::BadCompatibilityConfig, "Full x86_64 Proton files/ distribution missing or invalid", proton);
-    // Android Steamworks binaries and JavaSteam account data cannot replace a
-    // genuine Linux Steam client installation used by Proton's prefix setup.
-    if (!Vexa::Common::IsReadableFile(client + "/linux64/steamclient.so"))
-        return Failure(Code::BadCompatibilityConfig, "Linux Steam client linux64/steamclient.so missing", client);
-    auto python = Value(env, "VEXA_PROTON_PYTHON");
-    if (python.empty()) python = "/usr/bin/python3";
-    python = GuestPath(compatRootfs, python);
-    if (Vexa::Runtime::DetectExecutableFormat(python) != ExecutableFormat::Elf64)
-        return Failure(Code::BadCompatibilityConfig, "Guest x86_64 Python3 missing or wrong architecture", python);
-    auto script = Value(env, "VEXA_PROTON_SESSION_SCRIPT");
-    if (script.empty()) script = "/opt/vexa/proton_session.py";
-    script = GuestPath(paths.rootfs, script);
-    if (!Vexa::Common::IsReadableFile(script))
-        return Failure(Code::BadCompatibilityConfig, "Proton session script missing", script);
-    const auto backend = Value(env, "VEXA_PROTON_DISPLAY_BACKEND");
-    if (backend != "headless" && (backend != "external-x11" || Value(env, "DISPLAY").empty()))
-        return Failure(Code::CompatibilityDisplayUnavailable,
-                       "Separate Wine processes require a display transport",
-                       "Configure external-x11 with a real X server/WSI, or headless for non-GUI probes. The in-process fake X11/Android Surface is not transferable.");
-    const auto loader = Value(env, "VEXA_REEXEC");
-    if (!Vexa::Common::IsExecutable(loader))
-        return Failure(Code::BadCompatibilityConfig, "VEXA_REEXEC trampoline unavailable", loader);
-    auto dataRoot = Value(env, "VEXA_COMPAT_DATA_ROOT");
-    if (dataRoot.empty()) dataRoot = std::filesystem::path(paths.rootfs).parent_path().string() + "/compatdata";
-    if (dataRoot.front() != '/')
-        return Failure(Code::BadCompatibilityConfig, "VEXA_COMPAT_DATA_ROOT must be absolute");
-    std::error_code ec;
-    const auto data = dataRoot + "/" + compatId;
-    std::filesystem::create_directories(data, ec);
-    if (ec) return Failure(Code::BadCompatibilityConfig, "Cannot create persistent per-game compatdata", ec.message());
-    // Linux Wine hardcodes /tmp/.wine-UID and ignores TMPDIR. The scoped
-    // FEX Proton hooks map its mkdir/chdir into this private rootfs directory;
-    // Wine binds/connects the socket by a relative name after chdir.
-    const auto wineTmp = compatRootfs + "/tmp";
-    if (std::filesystem::is_symlink(std::filesystem::symlink_status(wineTmp, ec)))
-        return Failure(Code::BadCompatibilityConfig, "Wine rootfs tmp must be a private directory, not a symlink", wineTmp);
-    ec.clear();
-    std::filesystem::create_directories(wineTmp, ec);
-    if (ec || chmod(wineTmp.c_str(), 0700) != 0)
-        return Failure(Code::BadCompatibilityConfig, "Cannot create private rootfs tmp for Wine", wineTmp);
-    // Android has no /dev/shm mount. The scoped FEX POSIX-shm path hooks
-    // share these files across Wine processes, including ESYNC's wineserver.
-    const auto wineDev = compatRootfs + "/dev";
-    const auto wineShm = wineDev + "/shm";
-    for (const auto &directory : {wineDev, wineShm}) {
-        ec.clear();
-        if (std::filesystem::is_symlink(std::filesystem::symlink_status(directory, ec)))
-            return Failure(Code::BadCompatibilityConfig, "Wine shared-memory path must not be a symlink", directory);
-        ec.clear();
-        std::filesystem::create_directories(directory, ec);
-        if (ec) return Failure(Code::BadCompatibilityConfig, "Cannot create Wine shared-memory directory", directory + ": " + ec.message());
-    }
-    if (chmod(wineShm.c_str(), 0700) != 0)
-        return Failure(Code::BadCompatibilityConfig, "Cannot secure Wine shared-memory directory", wineShm);
-    // Python and other helpers honor TMPDIR directly.
-    if (Value(env, "TMPDIR").empty()) {
-        const auto temporary = std::filesystem::path(paths.rootfs).parent_path().string() + "/wtmp";
-        std::filesystem::create_directories(temporary, ec);
-        if (ec || chmod(temporary.c_str(), 0700) != 0)
-            return Failure(Code::BadCompatibilityConfig, "Cannot create private Wine temporary directory", temporary);
-        Set(env, "TMPDIR", temporary);
-    }
-    const auto token = NewToken();
-    if (token.empty()) return Failure(Code::InternalError, "Cannot create compatibility session token");
-    Set(env, "STEAM_COMPAT_DATA_PATH", data);
-    Set(env, "STEAM_COMPAT_CLIENT_INSTALL_PATH", client);
-    Set(env, "STEAM_COMPAT_INSTALL_PATH", paths.workingDir);
-    if (Value(env, "SteamGameId").empty()) Set(env, "SteamGameId", appId);
-    if (Value(env, "PATH").empty()) Set(env, "PATH", "/usr/local/bin:/usr/bin:/bin");
-    if (Value(env, "HOME").empty()) {
-        std::filesystem::create_directories(dataRoot + "/home", ec);
-        if (ec) return Failure(Code::BadCompatibilityConfig, "Cannot create Proton HOME", ec.message());
-        Set(env, "HOME", dataRoot + "/home");
-    }
+    return Failure(Code::CompatibilityGuestFailed, "The Steam client is not available");
+}
+
+// What the Epic tools left for this start: folder, program and arguments, each ended by a NUL. The
+// arguments hold a one-time sign-in code, so the file goes away at once.
+std::vector<std::string> TakeEpicLaunch(const std::string &path) {
+    std::vector<std::string> fields;
     {
-        const auto home = Value(env, "HOME");
-        if (home.empty() || home.front() != '/')
-            return Failure(Code::BadCompatibilityConfig, "Proton HOME must be an absolute directory", home);
-        const auto homeSteam = home + "/.steam";
-        ec.clear();
-        std::filesystem::create_directories(homeSteam, ec);
-        if (ec) return Failure(Code::BadCompatibilityConfig, "Cannot create Proton Steam home", ec.message());
-        auto ensureSdkLink = [&](const char *name, const std::string &target) -> Result {
-            const auto link = homeSteam + "/" + name;
-            ec.clear();
-            const auto status = std::filesystem::symlink_status(link, ec);
-            if (ec && ec != std::errc::no_such_file_or_directory)
-                return Failure(Code::BadCompatibilityConfig, "Cannot inspect Steam SDK link", link + ": " + ec.message());
-            ec.clear();
-            if (std::filesystem::exists(status)) {
-                if (!std::filesystem::is_symlink(status))
-                    return Failure(Code::BadCompatibilityConfig, "Steam SDK link path is occupied", link);
-                const auto previous = std::filesystem::read_symlink(link, ec);
-                if (ec) return Failure(Code::BadCompatibilityConfig, "Cannot read Steam SDK link", link + ": " + ec.message());
-                if (previous == std::filesystem::path(target)) return Result::Success(Phase::Preflight);
-                std::filesystem::remove(link, ec);
-                if (ec) return Failure(Code::BadCompatibilityConfig, "Cannot replace Steam SDK link", link + ": " + ec.message());
-            }
-            std::filesystem::create_directory_symlink(target, link, ec);
-            if (ec) return Failure(Code::BadCompatibilityConfig, "Cannot create Steam SDK link", link + ": " + ec.message());
-            return Result::Success(Phase::Preflight);
-        };
-        auto sdkResult = ensureSdkLink("sdk64", client + "/linux64");
-        if (!sdkResult.Ok()) return sdkResult;
-        if (Vexa::Common::IsReadableDir(client + "/linux32")) {
-            sdkResult = ensureSdkLink("sdk32", client + "/linux32");
-            if (!sdkResult.Ok()) return sdkResult;
-        }
-        const auto machineId = compatRootfs + "/etc/machine-id";
-        if (!Vexa::Common::IsReadableFile(machineId)) {
-            std::filesystem::create_directories(compatRootfs + "/etc", ec);
-            std::ofstream out(machineId, std::ios::binary | std::ios::trunc);
-            if (out) out << "0123456789abcdef0123456789abcdef\n";
-        }
+        std::ifstream file(path, std::ios::binary);
+        for (std::string field; std::getline(file, field, '\0');) fields.push_back(field);
     }
-    Set(env, "VEXA_COMPAT_SESSION", token);
-    if (backend == "headless") Set(env, "VEXA_HEADLESS", "1");
-    Set(env, "VEXA_ROOTFS", compatRootfs);
-    Set(env, "VEXA_THUNK_HOST", paths.thunkHost);
-    Set(env, "VEXA_THUNK_GUEST", paths.thunkGuest);
-    Set(env, "VEXA_WORKDIR", paths.workingDir);
-    Set(env, "VEXA_ARTIFACTS", paths.artifactDir);
-    Set(env, "PROTON_LOG_DIR", paths.artifactDir);
-    Set(env, "VEXA_PROTON_PATH", proton);
-    // These variables belong to the x86 guest, not Bionic's native linker.
-    // The trampoline restores them only in the emulated environment.
-    for (const auto &key : {std::string("LD_PRELOAD"), std::string("LD_LIBRARY_PATH")}) {
-        const auto prefix = key + "=";
-        bool present = false;
-        for (const auto &entry : env) if (entry.compare(0, prefix.size(), prefix) == 0) present = true;
-        const auto value = Value(env, key);
-        const auto transfer = "VEXA_GUEST_" + key;
-        for (auto it = env.begin(); it != env.end();)
-            if (it->compare(0, prefix.size(), prefix) == 0 || it->compare(0, transfer.size() + 1, transfer + "=") == 0) it = env.erase(it);
-            else ++it;
-        if (present) Set(env, transfer, value);
-    }
-    std::vector<std::string> command{loader, "--vexa-start", python, script, proton, paths.executable};
-    command.insert(command.end(), args.begin(), args.end());
-    return RunSession(jni, loader, token, env, {{command, true}}, data);
+    unlink(path.c_str());
+    return fields;
 }
 
 // Proton VEXA: native ARM64 Wine. Nothing here runs in the emulator except the game's own x86 code,
@@ -382,6 +228,15 @@ Result RunProton(JNIEnv *jni, const Vexa::Common::Paths &paths,
 Result RunProtonVexa(JNIEnv *jni, const Vexa::Common::Paths &paths,
                      std::vector<std::string> env, const std::vector<std::string> &args) {
     namespace fs = std::filesystem;
+    std::string folder = paths.workingDir;
+    std::vector<std::string> program{paths.executable};
+    if (const auto epic = Value(env, "VEXA_EPIC_LAUNCH"); !epic.empty()) {
+        const auto fields = TakeEpicLaunch(epic);
+        if (fields.size() < 2) return Failure(Code::BadCompatibilityConfig, "The Epic sign-in for this start is missing");
+        folder = fields[0];
+        program.assign(fields.begin() + 1, fields.end());
+    }
+    program.insert(program.end(), args.begin(), args.end());
     const auto runtime = Value(env, "VEXA_WINE_ROOT");
     const auto prefix = Value(env, "WINEPREFIX");
     const auto loader = Value(env, "VEXA_REEXEC");
@@ -429,12 +284,19 @@ Result RunProtonVexa(JNIEnv *jni, const Vexa::Common::Paths &paths,
         fs::remove(prefix + drive, ec);
         fs::create_directory_symlink(target, prefix + drive, ec);
     }
-    std::vector<std::string> game{linker, wine, paths.executable};
-    game.insert(game.end(), args.begin(), args.end());
+    // Proton's steam.exe connects to the client, tells Windows programs where Steam is, and starts the game.
+    const auto steam = Value(env, "VEXA_STEAM_IPC");
+    std::vector<std::string> game{linker, wine};
+    if (!steam.empty()) game.push_back("C:\\windows\\system32\\steam.exe");
+    game.insert(game.end(), program.begin(), program.end());
     steps.push_back({game, true});
     // x86-64 and ARM64 programs share system32; 32-bit ones see syswow64.
-    steps.back().before = [runtime, prefix] {
-        return InstallModules(runtime, prefix, {{"fex", "system32"}, {"dxvk/arm64ec", "system32"}, {"dxvk/i386", "syswow64"}});
+    steps.back().before = [runtime, prefix, steam, folder] {
+        // Wine only finds a game's folder by itself when it starts the game directly. This process runs one session.
+        if (!folder.empty() && ::chdir(folder.c_str()) != 0)
+            return Failure(Code::BadCompatibilityConfig, "Cannot open the game's folder", strerror(errno));
+        auto result = InstallModules(runtime, prefix, {{"fex", "system32"}, {"dxvk/arm64ec", "system32"}, {"dxvk/i386", "syswow64"}});
+        return result.Ok() && !steam.empty() ? WaitForSteam(steam) : result;
     };
     // A launcher may end while the game it started goes on.
     steps.push_back({{linker, server, "-w"}, false});
@@ -461,9 +323,7 @@ Result LaunchGuest(JNIEnv *env, Vexa::Common::Paths paths,
     auto preflight = RunPreflight(paths);
     if (!preflight.Ok()) return preflight;
     if (format == ExecutableFormat::Pe32 || format == ExecutableFormat::Pe64)
-        return Value(environment, "VEXA_PROTON_RUNTIME") == "arm64"
-            ? RunProtonVexa(env, paths, std::move(environment), arguments)
-            : RunProton(env, paths, std::move(environment), arguments);
+        return RunProtonVexa(env, paths, std::move(environment), arguments);
     if (format == ExecutableFormat::Script) {
         // FEX's ELF loader does not parse shebangs. Resolve Linux interpreters
         // explicitly so shell/Python helpers never reach the Android kernel.

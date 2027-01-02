@@ -1,7 +1,7 @@
 """App-private Legendary adapter. This backend never launches a game/window.
 
 Secrets travel in a private request file, never argv, stdout or diagnostics.
-Game authentication is acquired later inside the supervised Proton session.
+Game authentication is acquired right before a start and handed over in a file of its own.
 """
 import hashlib
 import json
@@ -93,7 +93,7 @@ def library(core, root):
     return {'games': sorted(result, key=lambda g: g['title'].casefold()), **account(core)}
 
 
-def prerequisite_executable(app, game_root, relative):
+def prerequisite_executable(app, game_root, relative, data):
     """Run allowlisted installers or the installed launcher in this game's prefix.
 
     This deliberately cannot select the game executable or fetch exchange auth.
@@ -112,10 +112,7 @@ def prerequisite_executable(app, game_root, relative):
         if directory != (Path(game_root).resolve() / game_key(app)):
             raise UserError('Epic prerequisite folder does not match the game identity')
         if relative == 'installed-rockstar-launcher':
-            expected = Path(game_root).resolve().parent / 'compatdata' / game_key(app)
-            if Path(os.environ['STEAM_COMPAT_DATA_PATH']).resolve() != expected:
-                raise UserError('Rockstar maintenance prefix does not match the game identity')
-            prerequisite = inside(expected / 'pfx/drive_c/Program Files/Rockstar Games/Launcher/Launcher.exe', expected)
+            prerequisite = inside(data / 'pfx/drive_c/Program Files/Rockstar Games/Launcher/Launcher.exe', data)
         else:
             prerequisite = inside(directory / relative, directory)
         with prerequisite.open('rb') as stream:
@@ -127,9 +124,11 @@ def prerequisite_executable(app, game_root, relative):
 
 
 def launch_parameters(app, game_root, offline=False):
-    """Called only by the visible GameActivity-owned Proton session."""
+    """Called only when GameActivity starts the game."""
     core = init_core()
     try:
+        if not core.lgd.userdata:  # core.login() raises without an account
+            raise UserError('Sign in to Epic Games first, in Account > Epic Games.')
         if not offline and not core.login():
             # Legendary clears userdata for invalid credentials, but retains it
             # when HTTP/connection failures prevent validation or refresh.
@@ -149,8 +148,48 @@ def launch_parameters(app, game_root, offline=False):
         core.exit()
 
 
+def prepare_launch(request):
+    """Write what to start to request['launchFile']: folder, program and arguments, each ended by a NUL.
+
+    The arguments contain Epic's one-time exchange code, so they go into no log, result or manifest.
+    The runtime deletes the file when it reads it.
+    """
+    app, root = request['appName'], request['gamesRoot']
+    data = Path(request['data']).resolve()
+    if data.name != game_key(app):
+        raise UserError('Prefix does not match the game identity')
+    import rockstar_cef
+    if app == rockstar_cef.APP_ID:
+        rockstar_cef.prepare(data)
+    if request.get('prerequisite'):
+        program = prerequisite_executable(app, root, request['prerequisite'], data)
+        folder, arguments = program.parent, []
+    else:
+        params = launch_parameters(app, root, offline=bool(request.get('offline')))
+        program = Path(params.game_directory) / params.game_executable
+        folder = params.working_directory
+        arguments = params.game_parameters + params.user_parameters + params.egl_parameters
+        if request.get('parent'):
+            # Rockstar checks the launcher's parent process. This small
+            # wrapper preserves Epic's genuine exchange-code arguments.
+            parent = Path(params.game_directory) / 'EpicGamesLauncher.exe'
+            if app != rockstar_cef.APP_ID or not parent.is_file():
+                raise UserError('Epic parent helper is unavailable for this game')
+            arguments = ['Z:' + str(program).replace('/', '\\'), *arguments]
+            program = parent
+    fields = [str(field) for field in (folder, program, *arguments)]
+    if any('\0' in field for field in fields):
+        raise UserError('Invalid Epic launch parameters')
+    target = Path(request['launchFile'])
+    with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as output:
+        output.write(b''.join(field.encode() + b'\0' for field in fields))
+    return {}
+
+
 def execute(request):
     action = request['action']
+    if action == 'launch':
+        return prepare_launch(request)
     if action == 'check':
         from epic_network import configure
         configure()
@@ -206,7 +245,7 @@ def execute(request):
             if not code or not core.auth_code(code):
                 raise UserError('Epic sign-in failed. Obtain a fresh authorization code and retry.')
             return account(core)
-        if not core.login():
+        if not core.lgd.userdata or not core.login():
             raise UserError('Sign in to Epic Games first')
         root = Path(request['gamesRoot']).resolve()
         root.mkdir(parents=True, exist_ok=True)

@@ -18,6 +18,8 @@ import androidx.activity.ComponentActivity
 import com.critical.vexaemulator.guest.GuestCatalog
 import com.critical.vexaemulator.guest.GuestInstaller
 import com.critical.vexaemulator.x11.HeadlessX11Client
+import com.critical.vexaemulator.x11.ProtonLaunch
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -279,40 +281,35 @@ private object HeadlessLaunch {
                     Log.w(TAG, "a headless session is already active; stop it before launching another")
                     return@post
                 }
-                val originalRequest = buildRequest(context, safeIntent)
+                val built = buildRequest(context, safeIntent)
+                val windows = ProtonLaunch.isWindowsExecutable(built)
+                val originalRequest = if (windows) runBlocking { ProtonLaunch.prepare(context, built) } else built
                 val selectedBackend = (safeIntent.getStringExtra("graphicsBackend")
                     ?: originalRequest.launchEnv.lastOrNull {
                         it.startsWith("${com.critical.vexaemulator.guest.MegabonkGraphics.ENV}=")
                     }?.substringAfter('=')?.takeIf { safeIntent.getStringExtra("programId") == "megabonk" })
                         ?.lowercase()
                 val backend = selectedBackend
-                    ?: if (GuestExecutableFormats.detect(File(originalRequest.executablePath)) == GuestExecutableFormat.PE)
-                        "real-x11" else null
+                    ?: if (windows) "real-x11" else null
                 val useRealX11 = backend == "real-x11"
                 val cpuPresentFromIntent = safeIntent.getStringExtra("cpuPresent") == "1"
                 val cpuPresentFromEnv = originalRequest.launchEnv.any { it == "VEXA_X11_CPU_PRESENT=1" }
                 val cpuPresent = useRealX11 && (cpuPresentFromIntent || cpuPresentFromEnv)
                 val useVulkan = backend == "vulkan"
                 val useRenderSurface = useVulkan || backend == "gles-surface"
-                val configured = CompatibilitySettings.environment(context)
-                val protonRootfs = (configured + originalRequest.launchEnv)
-                    .lastOrNull { it.startsWith("VEXA_PROTON_ROOTFS=") }
-                    ?.substringAfter('=')?.takeIf { it.isNotBlank() }
-                val x11Request = if (useRealX11 && protonRootfs != null)
-                    originalRequest.copy(rootfsPath = protonRootfs) else originalRequest
                 val request = if (safeIntent.getStringExtra("programId") == "megabonk") {
                     val graphicsChoice = if (backend == "gles-surface") "gl" else backend
                     val env = if (graphicsChoice == "vulkan" || graphicsChoice == "gl")
-                        x11Request.launchEnv.filterNot {
+                        originalRequest.launchEnv.filterNot {
                             it.startsWith("${com.critical.vexaemulator.guest.MegabonkGraphics.ENV}=")
                         } + "${com.critical.vexaemulator.guest.MegabonkGraphics.ENV}=$graphicsChoice"
-                    else x11Request.launchEnv
-                    com.critical.vexaemulator.guest.MegabonkGraphics.apply(x11Request.copy(launchEnv = env))
-                } else if (useVulkan) x11Request.copy(
-                    launchArgs = x11Request.launchArgs.filterNot {
+                    else originalRequest.launchEnv
+                    com.critical.vexaemulator.guest.MegabonkGraphics.apply(originalRequest.copy(launchEnv = env))
+                } else if (useVulkan) originalRequest.copy(
+                    launchArgs = originalRequest.launchArgs.filterNot {
                         it.startsWith("-force-glcore") || it == "-force-vulkan"
                     } + "-force-vulkan",
-                ) else x11Request
+                ) else originalRequest
                 publishGuestWindowSize(request.rootfsPath, width, height)
 
                 if (useRealX11) {
@@ -353,8 +350,6 @@ private object HeadlessLaunch {
                             "DISPLAY",
                             "VEXA_REAL_X11",
                             "VEXA_X11_SOCKET",
-                            "VEXA_PROTON_DISPLAY_BACKEND",
-                            "VEXA_PROTON_ROOTFS",
                             "VEXA_ROOTFS",
                             "VEXA_WORKDIR",
                         ))
@@ -368,10 +363,8 @@ private object HeadlessLaunch {
                         add("DISPLAY=:0")
                         add("VEXA_REAL_X11=1")
                         add("VEXA_X11_SOCKET=${File(request.rootfsPath, "tmp/.X11-unix/X0").path}")
-                        add("VEXA_PROTON_DISPLAY_BACKEND=external-x11")
                         if (none { it.startsWith("VEXA_X11_VULKAN=") }) add("VEXA_X11_VULKAN=1")
                         if (cpuPresent) add("VEXA_X11_CPU_PRESENT=1")
-                        add("VEXA_PROTON_ROOTFS=${request.rootfsPath}")
                         add("VEXA_ROOTFS=${request.rootfsPath}")
                         add("VEXA_WORKDIR=${request.workingDirectory}")
                     }

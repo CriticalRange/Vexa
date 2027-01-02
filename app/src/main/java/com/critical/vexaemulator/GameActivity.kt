@@ -91,6 +91,8 @@ import com.critical.vexaemulator.runtime.RuntimeIpc
 import com.critical.vexaemulator.runtime.RuntimeService
 import com.critical.vexaemulator.steam.SteamLink
 import com.critical.vexaemulator.guest.GuestProgram
+import com.critical.vexaemulator.ui.EDGE_HANDLE_HEIGHT
+import com.critical.vexaemulator.ui.EDGE_HANDLE_WIDTH
 import com.critical.vexaemulator.ui.EdgeHandle
 import com.critical.vexaemulator.ui.GameDebugPanel
 import com.critical.vexaemulator.ui.CloudConflictDialog
@@ -144,7 +146,6 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var guestLaunchStarted = false
     private var presentedView by mutableStateOf<View?>(null)
     private var windowsGuest by mutableStateOf(false)
-    private var wineRuntime by mutableStateOf(false)
     private var proton: ProtonSession? = null
     private var protonRequest: LaunchRequest? = null
     private fun directLaunchRequest(): LaunchRequest? {
@@ -169,7 +170,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var guestRootfs: String? = null
     private val gameStats by lazy {
         com.critical.vexaemulator.runtime.GameStats(applicationContext) {
-            if (wineRuntime) com.critical.vexaemulator.x11.ProtonVexa.framesFile(applicationContext)
+            if (windowsGuest) com.critical.vexaemulator.x11.ProtonVexa.framesFile(applicationContext)
             else (protonRequest?.rootfsPath ?: guestRootfs)?.let { java.io.File(it, "tmp/vexa-frames") }
         }
     }
@@ -908,7 +909,6 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     gameView = presentedView ?: gameSurfaceView,
                     program = program,
                     proton = windowsGuest,
-                    vsyncSwitch = !windowsGuest || wineRuntime,
                     stats = gameStats,
                     runtimePid = lastRuntimePid,
                     workerConnectionState = workerConnectionState,
@@ -935,7 +935,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     onVsyncOff = { off ->
                         VexaPrefs.updateUncappedFor(intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty(), off)
                         guestRootfs?.let { publishVsync(it) }
-                        if (wineRuntime) publishVsync(com.critical.vexaemulator.x11.ProtonVexa.vsyncFile(this))
+                        if (windowsGuest) publishVsync(com.critical.vexaemulator.x11.ProtonVexa.vsyncFile(this))
                     },
                     hideFilters = hideFilters,
                     onHideFilters = { hideFilters = !hideFilters },
@@ -975,12 +975,13 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private fun backToUi(): Boolean = showDebugMenu || uiDrawerOpen || uiKeyboardOpen
 
-    // The quick-panel edge handle (52 x 200 dp, vertically centred on the right
+    // The quick-panel edge handle (vertically centred on the right
     // edge) must stay reachable with a mouse while the game owns the pointer.
     private fun isOverEdgeHandle(event: MotionEvent): Boolean {
         val view = window.decorView
         val d = resources.displayMetrics.density
-        return event.rawX >= view.width - 52f * d && kotlin.math.abs(event.rawY - view.height / 2f) <= 100f * d
+        return event.rawX >= view.width - EDGE_HANDLE_WIDTH.value * d &&
+            kotlin.math.abs(event.rawY - view.height / 2f) <= EDGE_HANDLE_HEIGHT.value / 2f * d
     }
 
     // Buttons held when a UI layer opens would otherwise stay pressed in the guest.
@@ -1579,19 +1580,18 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     LogCategory.FAILURE,
                     "Windows launch failed: ${failure.message}",
                 )
-                reportGameFailure((failure as? com.critical.vexaemulator.steam.SteamClientException)?.message
-                    ?: "The Windows game could not be prepared. Check the game files and settings, then try again. Open logs for details.")
+                reportGameFailure(failure.message?.takeIf {
+                    failure is com.critical.vexaemulator.steam.SteamClientException ||
+                        failure is com.critical.vexaemulator.epic.EpicException
+                } ?: "The Windows game could not be prepared. Check the game files and settings, then try again. Open logs for details.")
                 finish()
                 return
             }
         windowsGuest = true
-        if (com.critical.vexaemulator.x11.ProtonVexa.RUNTIME in prepared.launchEnv) {
-            wineRuntime = true
-            wineController = com.critical.vexaemulator.x11.ProtonVexa.padFile(this)
-            controllerOnly = !pad.profile.sendFallbackToSdl &&
-                !VexaPrefs.padKeysFor(intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty())
-            publishVsync(com.critical.vexaemulator.x11.ProtonVexa.vsyncFile(this))
-        }
+        wineController = com.critical.vexaemulator.x11.ProtonVexa.padFile(this)
+        controllerOnly = !pad.profile.sendFallbackToSdl &&
+            !VexaPrefs.padKeysFor(intent.getStringExtra(EXTRA_PROGRAM_ID).orEmpty())
+        publishVsync(com.critical.vexaemulator.x11.ProtonVexa.vsyncFile(this))
         cloudDetail = null
         bootInstalled = true
         bootLandscape = true
@@ -1699,7 +1699,6 @@ private fun GameScreen(
     gameView: View,
     program: GuestProgram?,
     proton: Boolean,
-    vsyncSwitch: Boolean,
     stats: com.critical.vexaemulator.runtime.GameStats,
     runtimePid: Int?,
     workerConnectionState: Int,
@@ -1812,8 +1811,7 @@ private fun GameScreen(
                         stretchOn = VexaPrefs.stretchFor(program?.id.orEmpty()),
                         onToggleStretch = onToggleStretch,
                         vsyncOff = vsyncOff,
-                        // Windows games present through the X11 bridge, which has no such switch.
-                        onVsyncOff = if (!vsyncSwitch) null else { off ->
+                        onVsyncOff = { off ->
                             vsyncOff = off
                             onVsyncOff(off)
                         },
@@ -1837,8 +1835,9 @@ private fun GameScreen(
             EdgeHandle(
                 open = open,
                 onDrag = { dx -> scope.launch { drawer.snapTo((drawer.value - dx / panelWidthPx).coerceIn(0f, 1f)) } },
-                onDragEnd = { settle(drawer.value > 0.25f) },
-                onTap = { settle(drawer.value < 0.5f) },
+                onDragEnd = { settle(drawer.value > 0.3f) },
+                // A tap only closes: opening takes a swipe, so a stray touch does nothing.
+                onTap = { if (drawer.value > 0.5f) settle(false) },
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .graphicsLayer { translationX = -drawer.value * panelWidthPx },

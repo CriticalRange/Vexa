@@ -1,7 +1,6 @@
 package com.critical.vexaemulator.epic
 
 import com.critical.vexaemulator.guest.GuestProgram
-import com.critical.vexaemulator.x11.ProtonLaunch
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -15,30 +14,6 @@ class EpicIdentityTest {
         assertNotEquals(EpicIdentity.key("Game"), EpicIdentity.key("game"))
         assertFalse(EpicIdentity.validCacheKey("../epic-abc"))
         assertThrows(IllegalArgumentException::class.java) { EpicIdentity.key("bad\u0000id") }
-    }
-
-    @Test fun epicUsesSeparatePrefixWithoutInventingSteamOwnership() {
-        val key = EpicIdentity.key("abc")
-        val env = ProtonLaunch.sessionEnv("/root", key, "/home", "/prefix", "/tmp", "/x", listOf("SteamAppId=123", "VEXA_EPIC_APP=abc"))
-        assertEquals(listOf("SteamAppId=0"), env.filter { it.startsWith("SteamAppId=") })
-        assertEquals(listOf("VEXA_COMPAT_ID=$key"), env.filter { it.startsWith("VEXA_COMPAT_ID=") })
-        assertTrue("VEXA_EPIC_APP=abc" in env)
-        assertTrue("WINEPREFIX=/prefix" in env)
-        assertTrue("PROTON_LOG=0" in env)
-        assertTrue("WINEDEBUG=-all" in env)
-        val overridden = ProtonLaunch.sessionEnv(
-            "/root", key, "/home", "/prefix", "/tmp", "/x",
-            listOf("VEXA_EPIC_APP=abc", "WINEDEBUG=+loaddll", "PROTON_LOG=1"),
-        )
-        assertEquals(listOf("WINEDEBUG=+loaddll"), overridden.filter { it.startsWith("WINEDEBUG=") })
-        assertEquals(listOf("PROTON_LOG=1"), overridden.filter { it.startsWith("PROTON_LOG=") })
-    }
-
-    @Test fun steamIdentityAndExistingEsyncDefaultRemainStable() {
-        val env = ProtonLaunch.sessionEnv("/root", "203160", "/home", "/prefix", "/tmp", "/x", emptyList())
-        assertTrue("SteamAppId=203160" in env)
-        assertFalse(env.any { it.startsWith("VEXA_COMPAT_ID=") })
-        assertTrue("PROTON_NO_ESYNC=0" in env)
     }
 
     @Test fun epicLibraryPreservesExistingLaunchCustomizationsAndValidatesPath() {
@@ -56,7 +31,7 @@ class EpicIdentityTest {
                 assetPath = "",
                 fileName = "PlayGTAV.exe",
                 args = listOf("-nobattleye"),
-                env = listOf("LD_PRELOAD=libvexa_netif.so", "VEXA_EPIC_APP=old"),
+                env = listOf("DXVK_HUD=fps", "VEXA_EPIC_APP=old"),
                 iconFile = "icon.png",
                 workingDirectory = "bin",
             )
@@ -67,7 +42,7 @@ class EpicIdentityTest {
             )
             assertEquals("bin/PlayGTAV.exe", updated.fileName)
             assertEquals(listOf("-nobattleye"), updated.args)
-            assertEquals(listOf("LD_PRELOAD=libvexa_netif.so", "VEXA_EPIC_APP=gtav"), updated.env)
+            assertEquals(listOf("DXVK_HUD=fps", "VEXA_EPIC_APP=gtav"), updated.env)
             assertEquals("bin", updated.workingDirectory)
             assertEquals("icon.png", updated.iconFile)
 

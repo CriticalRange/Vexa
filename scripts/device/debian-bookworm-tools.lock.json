@@ -1,0 +1,211 @@
+{
+  "schema_version": 1,
+  "distribution": "Debian bookworm",
+  "architecture": "amd64",
+  "index_url": "https://deb.debian.org/debian/dists/bookworm/main/binary-amd64/Packages.xz",
+  "index_sha256": "9e0b5aabb2465b3d2e7a7fe27f9913846277833f7a2826e7767acccff5b588c5",
+  "transport": "HTTPS",
+  "signature_verified": false,
+  "seeds": [
+    "python3.11",
+    "python3.11-minimal",
+    "libpython3.11-minimal",
+    "libpython3.11-stdlib",
+    "libc6",
+    "libgcc-s1",
+    "libstdc++6",
+    "zlib1g",
+    "libssl3",
+    "libffi8",
+    "libexpat1",
+    "libbz2-1.0",
+    "liblzma5",
+    "libsqlite3-0",
+    "libuuid1",
+    "libcrypt1",
+    "libdb5.3",
+    "libtinfo6",
+    "libncursesw6",
+    "libreadline8",
+    "media-types",
+    "xkb-data"
+  ],
+  "packages": [
+    {
+      "Package": "python3.11",
+      "Version": "3.11.2-6+deb12u8",
+      "Architecture": "amd64",
+      "Filename": "pool/main/p/python3.11/python3.11_3.11.2-6+deb12u8_amd64.deb",
+      "SHA256": "cd7b10c24281416a6acb22cd23ed7391c7dddd4a3d4d4a63d37faa786639b5de",
+      "Size": "574236"
+    },
+    {
+      "Package": "python3.11-minimal",
+      "Version": "3.11.2-6+deb12u8",
+      "Architecture": "amd64",
+      "Filename": "pool/main/p/python3.11/python3.11-minimal_3.11.2-6+deb12u8_amd64.deb",
+      "SHA256": "4aba533f7cc5e7b93b7ff24482840e96813f5bcde9cce028395b65a0d799ccee",
+      "Size": "2064968"
+    },
+    {
+      "Package": "libpython3.11-minimal",
+      "Version": "3.11.2-6+deb12u8",
+      "Architecture": "amd64",
+      "Filename": "pool/main/p/python3.11/libpython3.11-minimal_3.11.2-6+deb12u8_amd64.deb",
+      "SHA256": "f3beaa03994ffedacf73c43a0843d53b062d347115d8af65bee2034552a4e6f9",
+      "Size": "817740"
+    },
+    {
+      "Package": "libpython3.11-stdlib",
+      "Version": "3.11.2-6+deb12u8",
+      "Architecture": "amd64",
+      "Filename": "pool/main/p/python3.11/libpython3.11-stdlib_3.11.2-6+deb12u8_amd64.deb",
+      "SHA256": "890b3540dad8a1ccc0deeca025db735bcc82629a76adacbe3b50fcc06ed528ca",
+      "Size": "1798560"
+    },
+    {
+      "Package": "libc6",
+      "Version": "2.36-9+deb12u14",
+      "Architecture": "amd64",
+      "Filename": "pool/main/g/glibc/libc6_2.36-9+deb12u14_amd64.deb",
+      "SHA256": "ba4f88f73dbc3ae9055f3c20f4523bfdbaf1ad13ff95e258924f77d20b4fbedf",
+      "Size": "2759320"
+    },
+    {
+      "Package": "libgcc-s1",
+      "Version": "12.2.0-14+deb12u1",
+      "Architecture": "amd64",
+      "Filename": "pool/main/g/gcc-12/libgcc-s1_12.2.0-14+deb12u1_amd64.deb",
+      "SHA256": "3016e62cb4b7cd8038822870601f5ed131befe942774d0f745622cc77d8a88f7",
+      "Size": "49856"
+    },
+    {
+      "Package": "libstdc++6",
+      "Version": "12.2.0-14+deb12u1",
+      "Architecture": "amd64",
+      "Filename": "pool/main/g/gcc-12/libstdc++6_12.2.0-14+deb12u1_amd64.deb",
+      "SHA256": "5cd3171216d4ab0fc911cfe9c35509bf2dd8f47761c43b7f6a4296701551a24d",
+      "Size": "612604"
+    },
+    {
+      "Package": "zlib1g",
+      "Version": "1:1.2.13.dfsg-1",
+      "Architecture": "amd64",
+      "Filename": "pool/main/z/zlib/zlib1g_1.2.13.dfsg-1_amd64.deb",
+      "SHA256": "d7dd1d1411fedf27f5e27650a6eff20ef294077b568f4c8c5e51466dc7c08ce4",
+      "Size": "86684"
+    },
+    {
+      "Package": "libssl3",
+      "Version": "3.0.20-1~deb12u2",
+      "Architecture": "amd64",
+      "Filename": "pool/main/o/openssl/libssl3_3.0.20-1~deb12u2_amd64.deb",
+      "SHA256": "89be24b41bff568ee6e7caf5680a3d808e80315ed92e407056ce0fa7a5bda025",
+      "Size": "2036016"
+    },
+    {
+      "Package": "libffi8",
+      "Version": "3.4.4-1",
+      "Architecture": "amd64",
+      "Filename": "pool/main/libf/libffi/libffi8_3.4.4-1_amd64.deb",
+      "SHA256": "6d9f6c25c30efccce6d4bceaa48ea86c329a3432abb360a141f76ac223a4c34a",
+      "Size": "22856"
+    },
+    {
+      "Package": "libexpat1",
+      "Version": "2.5.0-1+deb12u2",
+      "Architecture": "amd64",
+      "Filename": "pool/main/e/expat/libexpat1_2.5.0-1+deb12u2_amd64.deb",
+      "SHA256": "2255e62fc22a86d2c544b8a3f516da9aee19383ad5742722ab4ce7f66a30dbc8",
+      "Size": "99888"
+    },
+    {
+      "Package": "libbz2-1.0",
+      "Version": "1.0.8-5+b1",
+      "Architecture": "amd64",
+      "Filename": "pool/main/b/bzip2/libbz2-1.0_1.0.8-5+b1_amd64.deb",
+      "SHA256": "54149da3f44b22d523b26b692033b84503d822cc5122fed606ea69cc83ca5aeb",
+      "Size": "47348"
+    },
+    {
+      "Package": "liblzma5",
+      "Version": "5.4.1-1+deb12u1",
+      "Architecture": "amd64",
+      "Filename": "pool/main/x/xz-utils/liblzma5_5.4.1-1+deb12u1_amd64.deb",
+      "SHA256": "f96d8876b53ec89d76a992bc199679b818cf518225a768954d9451fb556a4eb7",
+      "Size": "205732"
+    },
+    {
+      "Package": "libsqlite3-0",
+      "Version": "3.40.1-2+deb12u2",
+      "Architecture": "amd64",
+      "Filename": "pool/main/s/sqlite3/libsqlite3-0_3.40.1-2+deb12u2_amd64.deb",
+      "SHA256": "a8d78b40e9b4e422224aeebfe0e4dfc243f6acf3532490b0c05480d4283d41e2",
+      "Size": "838808"
+    },
+    {
+      "Package": "libuuid1",
+      "Version": "2.38.1-5+deb12u3",
+      "Architecture": "amd64",
+      "Filename": "pool/main/u/util-linux/libuuid1_2.38.1-5+deb12u3_amd64.deb",
+      "SHA256": "5fff398321da62d28a842bcbabd193d72ae21724962c029dc32b1dc6b2deaeaf",
+      "Size": "28784"
+    },
+    {
+      "Package": "libcrypt1",
+      "Version": "1:4.4.33-2",
+      "Architecture": "amd64",
+      "Filename": "pool/main/libx/libxcrypt/libcrypt1_4.4.33-2_amd64.deb",
+      "SHA256": "f5f60a5cdfd4e4eaa9438ade5078a57741a7a78d659fcb0c701204f523e8bd29",
+      "Size": "89464"
+    },
+    {
+      "Package": "libdb5.3",
+      "Version": "5.3.28+dfsg2-1",
+      "Architecture": "amd64",
+      "Filename": "pool/main/d/db5.3/libdb5.3_5.3.28+dfsg2-1_amd64.deb",
+      "SHA256": "7dc5127b8dd0da80e992ba594954c005ae4359d839a24eb65d0d8129b5235c84",
+      "Size": "697412"
+    },
+    {
+      "Package": "libtinfo6",
+      "Version": "6.4-4",
+      "Architecture": "amd64",
+      "Filename": "pool/main/n/ncurses/libtinfo6_6.4-4_amd64.deb",
+      "SHA256": "072d908f38f51090ca28ca5afa3b46b2957dc61fe35094c0b851426859a49a51",
+      "Size": "331352"
+    },
+    {
+      "Package": "libncursesw6",
+      "Version": "6.4-4",
+      "Architecture": "amd64",
+      "Filename": "pool/main/n/ncurses/libncursesw6_6.4-4_amd64.deb",
+      "SHA256": "98fa7a53dc565a38b65fb70422ad08001bf5361d8fbc74255280c329996a6bec",
+      "Size": "133824"
+    },
+    {
+      "Package": "libreadline8",
+      "Version": "8.2-1.3",
+      "Architecture": "amd64",
+      "Filename": "pool/main/r/readline/libreadline8_8.2-1.3_amd64.deb",
+      "SHA256": "e02ebbd3701cf468dbf98d6d917fbe0325e881f07fe8b316150c8d2a64486e66",
+      "Size": "165760"
+    },
+    {
+      "Package": "media-types",
+      "Version": "10.0.0",
+      "Architecture": "all",
+      "Filename": "pool/main/m/media-types/media-types_10.0.0_all.deb",
+      "SHA256": "aaa46dcb3b39948ae2e0fdb72cfcb2f48c0b59f19785a3da8045c05eb19955dd",
+      "Size": "26136"
+    },
+    {
+      "Package": "xkb-data",
+      "Version": "2.35.1-1",
+      "Architecture": "all",
+      "Filename": "pool/main/x/xkeyboard-config/xkb-data_2.35.1-1_all.deb",
+      "SHA256": "28a79c61b785f403da93af58c39aed13c022032935e3e54362c6707169cfe982",
+      "Size": "763516"
+    }
+  ]
+}

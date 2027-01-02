@@ -43,15 +43,16 @@ class SteamClientHostTest {
 
     @Test
     fun `the game keeps its environment and learns where the client is`() {
-        val result = SteamClientHost.gameEnvironment(
-            listOf("LD_PRELOAD=liba.so", "A=1", "VEXA_STEAM_CLIENT_PATH=/old"), "/s", "/h", "/c",
-        )
+        val result = SteamClientHost.gameEnvironment(listOf("A=1", "WINE_ANDROID_STEAMCLIENT=/old"), "/s", "/c")
         assertEquals(
-            listOf("A=1", "VEXA_STEAM_IPC=/s", "VEXA_STEAM_HOME=/h", "VEXA_STEAM_CLIENT_PATH=/c", "LD_PRELOAD=liba.so:libvexa_steam_game.so"),
+            listOf(
+                "A=1", "VEXA_STEAM_IPC=/s", "STEAM_COMPAT_CLIENT_INSTALL_PATH=/c",
+                "WINE_ANDROID_STEAMCLIENT=/c/androidarm64/libsteamclient.so",
+            ),
             result,
         )
         assertTrue(SteamClientHost.isUsedBy(result))
-        assertEquals(result.toSet(), SteamClientHost.gameEnvironment(result, "/s", "/h", "/c").toSet())
+        assertEquals(result.toSet(), SteamClientHost.gameEnvironment(result, "/s", "/c").toSet())
     }
 
     @Test
