@@ -296,10 +296,13 @@ object GuestCatalog {
         return programs + extra
     }
 
-    /** Built-in game entries describe files copied in by hand, so list one only when its files are there. */
+    /**
+     * What the library shows. Built-in game entries describe files copied in by hand, so list one only when its
+     * files are there. The bundled test programs are never listed; adb still starts them by programId.
+     */
     fun listed(filesDir: File): List<GuestProgram> = merged().filter {
-        !it.preinstalled || it.userAdded || programs.none { builtIn -> builtIn.id == it.id } ||
-            File(filesDir, "guests/${it.id}/${it.fileName}").isFile
+        it.userAdded || programs.none { builtIn -> builtIn.id == it.id } ||
+            (it.preinstalled && File(filesDir, "guests/${it.id}/${it.fileName}").isFile)
     }
 
     fun envSuggestions(): List<String> =

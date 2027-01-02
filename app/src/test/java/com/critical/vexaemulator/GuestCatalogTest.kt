@@ -14,9 +14,13 @@ class GuestCatalogTest {
     @Test fun builtInGameIsListedOnlyWhenItsFilesExist() {
         fun ids() = GuestCatalog.listed(folder.root).map { it.id }
         assertFalse("brotato" in ids())
-        assertTrue("hello" in ids())
         File(folder.root, "guests/brotato").mkdirs()
         File(folder.root, "guests/brotato/Brotato.x86_64").writeText("x")
         assertTrue("brotato" in ids())
+    }
+
+    @Test fun testProgramsAreHiddenButCanBeStarted() {
+        assertTrue(GuestCatalog.listed(folder.root).none { it.id == "hello" || it.id == "es2gears" })
+        assertTrue(GuestCatalog.find("es2gears") != null)
     }
 }
